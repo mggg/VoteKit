@@ -41,6 +41,11 @@ class ScoreMatrix:
         candidates (tuple[Candidate, ...]): Profile candidate universe, which may include
             candidates without score columns. An undeclared column may contain nonzero,
             non-NaN scores only on zero-weight ballots.
+
+    Attributes:
+        is_grouped (bool): Whether every row holds distinct scores, as after
+            ``group_ballots()``. Set only by ``group_ballots()`` and kept by row selections, so
+            False means the rows may or may not be distinct. ``dataclasses.replace`` resets it.
     """
 
     voter_weight_data: ProfileVoterWeightData
@@ -48,6 +53,7 @@ class ScoreMatrix:
     score_columns: tuple[Candidate, ...]
     candidates: tuple[Candidate, ...]
     _declared_score_columns: tuple[tuple[Candidate, int], ...] = field(init=False, repr=False)
+    is_grouped: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         """
@@ -324,21 +330,28 @@ class ScoreMatrix:
         """
         Combine equal score rows in first-appearance order without dataframe conversion.
 
+        A matrix that ``is_grouped`` is returned as is.
+
         Returns:
-            ScoreMatrix: Grouped matrix with owned, read-only arrays. An empty result uses
-                float64 weights. Immutable voter sets may be shared.
+            ScoreMatrix: Grouped matrix with owned, read-only arrays and ``is_grouped`` set. An
+                empty result uses float64 weights. Immutable voter sets may be shared.
 
         Raises:
             ProfileError: A grouped floating-point weight overflows to a nonfinite value.
         """
+        if self.is_grouped:
+            return self
+
         first_rows_idx, group_ids = self._group_score_rows()
         grouped_data = self.voter_weight_data.group_rows(first_rows_idx, group_ids)
-        return ScoreMatrix(
+        grouped_matrix = ScoreMatrix(
             voter_weight_data=grouped_data,
             scores=self.scores[first_rows_idx],
             score_columns=self.score_columns,
             candidates=self.candidates,
         )
+        object.__setattr__(grouped_matrix, "is_grouped", True)
+        return grouped_matrix
 
     def apply_mask(self, mask: NDArray[np.bool_]) -> ScoreMatrix:
         """
@@ -374,7 +387,7 @@ class ScoreMatrix:
         bin_mask: NDArray[np.intp],
         *,
         split_voters: bool = True,
-        rng: np.random.Generator | None = None,
+        rng_func: np.random.Generator | None = None,
     ) -> tuple[ScoreMatrix, ScoreMatrix]:
         """
         Masks each row's weight based on the bin mask, returning the selected and unselected rows.
@@ -382,14 +395,16 @@ class ScoreMatrix:
         The selected matrix has a row for each row with a positive weight in the bin_mask. The
         unselected matrix has a row for each row with weight leftover and keeps rows of weight 0.
         Each row repeats its source row's scores and keeps its source index label. A selection of
-        validated rows remains valid, so construction is bypassed.
+        validated rows remains valid, so construction is bypassed, and a selection of a grouped
+        matrix stays grouped.
 
         Args:
             bin_mask (NDArray[np.intp]): Non-negative integer weight to mask out of each row, capped
                 at the row's weight.
             split_voters (bool, optional): Whether to split a row's voters between the parts, one
                 voter per unit of weight, rather than share them. Defaults to True.
-            rng (np.random.Generator, optional): Generator for choosing the selected voters.
+            rng_func (np.random.Generator | None, optional): Generator for choosing the selected
+                voters.
                 Defaults to None, which selects the first voters in sorted order.
 
         Returns:
@@ -401,7 +416,9 @@ class ScoreMatrix:
                 split row's voter set does not have one voter per unit of weight.
         """
         selected_data, selected_rows, unselected_data, unselected_rows = (
-            self.voter_weight_data._apply_bin_mask(bin_mask, split_voters=split_voters, rng=rng)
+            self.voter_weight_data._apply_bin_mask(
+                bin_mask, split_voters=split_voters, rng=rng_func
+            )
         )
 
         selected_scores = self.scores[selected_rows]
@@ -417,6 +434,36 @@ class ScoreMatrix:
         object.__setattr__(unselected_matrix, "scores", unselected_scores)
 
         return selected_matrix, unselected_matrix
+
+    def _split_into_unit_weight_rows(self) -> ScoreMatrix:
+        """
+        Split each row into one row per voter, that is, per unit of weight.
+
+        Each voter's row repeats its source row's scores and has weight 1. A row with a
+        non-empty voter set gives each of its rows one voter, in sorted order; a row without voters
+        gives its rows an empty voter set. A row of weight 0 has no voters, so it is kept as one
+        row of weight 0. Labels are reset. Repeating validated rows keeps them valid, so
+        construction is bypassed. The repeated rows are not distinct, so the result is not
+        ``is_grouped``. A matrix whose weights are all 0 or 1 is returned as is.
+
+        The weights must be integral, and a non-empty voter set must have one voter per unit of
+        weight, as ``_validate_one_voter_per_unit_weight`` checks.
+
+        Returns:
+            ScoreMatrix: Matrix with one row of weight 1 per voter, and one row of weight 0 per
+                zero-weight row.
+        """
+        split_data, repeats = self.voter_weight_data._split_into_unit_weight_rows()
+        if split_data is self.voter_weight_data:
+            return self
+
+        split_scores = np.repeat(self.scores, repeats, axis=0)
+        split_scores.setflags(write=False)
+        split_matrix = shallow_copy(self)
+        object.__setattr__(split_matrix, "voter_weight_data", split_data)
+        object.__setattr__(split_matrix, "scores", split_scores)
+        object.__setattr__(split_matrix, "is_grouped", False)
+        return split_matrix
 
     def where(self, scores: NDArray) -> NDArray[np.intp]:
         """

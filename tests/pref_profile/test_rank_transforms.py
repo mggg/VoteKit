@@ -5,7 +5,11 @@ import pytest
 
 from votekit.ballot import RankBallot
 from votekit.pref_profile import RankProfile
-from votekit.pref_profile.profile_transform import SwapAdjacentRankPositions, SwapCandidates
+from votekit.pref_profile.profile_transform import (
+    RelabelCandidates,
+    SwapAdjacentRankPositions,
+    SwapCandidates,
+)
 from votekit.types import Candidate
 
 
@@ -87,7 +91,7 @@ def test_swap_candidates_on_a_mix_of_short_ballots():
     }
 
 
-def test_swap_candidates_rejects_a_repeated_candidate():
+def test_swap_candidates_rejects_a_ballot_ranking_one_of_them_twice():
     profile = RankProfile(
         ballots=[RankBallot(ranking=[{"C"}]), RankBallot(ranking=[{"B"}, {"C"}, {"B"}])],
         candidates=["A", "B", "C"],
@@ -114,11 +118,126 @@ def test_swap_candidates_rejects_two_misspelled_candidates_instead_of_changing_n
 
 
 def test_swap_candidates_with_the_same_candidate_twice_changes_nothing():
-    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}, {"A"}])])
 
     transformed = profile.transform(SwapCandidates("A", "A"))
 
-    assert ranking_weights(transformed) == {ranking("A", "B"): 1.0}
+    assert ranking_weights(transformed) == {ranking("A", "B", "A"): 1.0}
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (("A", "B", "A"), ("B", "A", "B")),
+        (("B", "B"), ("A", "A")),
+        (("C", "A", "C"), ("C", "B", "C")),
+    ],
+)
+def test_relabel_candidates_relabels_every_occurrence_of_a_repeated_candidate(before, after):
+    profile = RankProfile(
+        ballots=[RankBallot(ranking=[{cand} for cand in before])], candidates=["A", "B", "C"]
+    )
+
+    transformed = profile.transform(RelabelCandidates({"A": "B", "B": "A"}))
+
+    assert ranking_weights(transformed) == {ranking(*after): 1.0}
+
+
+def test_relabel_candidates_applies_the_mapping_at_once_from_the_original_labels():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])], candidates=["A", "B", "C"])
+
+    transformed = profile.transform(RelabelCandidates({"A": "B", "B": "C"}))
+
+    assert ranking_weights(transformed) == {ranking("B", "C"): 1.0}
+
+
+def test_relabel_candidates_rotates_candidates():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}, {"C"}])])
+
+    transformed = profile.transform(RelabelCandidates({"A": "B", "B": "C", "C": "A"}))
+
+    assert ranking_weights(transformed) == {ranking("B", "C", "A"): 1.0}
+
+
+def test_relabel_candidates_relabels_inside_a_tie():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A", "C"}, {"B"}])], max_ranking_length=3)
+
+    transformed = profile.transform(RelabelCandidates({"A": "D"}))
+
+    assert ranking_weights(transformed) == {ranking({"D", "C"}, "B"): 1.0}
+
+
+def test_relabel_candidates_adds_a_new_candidate_and_keeps_the_relabeled_one():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])], candidates=["A", "B"])
+
+    transformed = profile.transform(RelabelCandidates({"A": "E", "B": "D"}))
+
+    assert ranking_weights(transformed) == {ranking("E", "D"): 1.0}
+    assert transformed.candidates == ("A", "B", "E", "D")
+
+
+def test_relabel_candidates_onto_an_existing_candidate_repeats_it():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}, {"C"}])])
+
+    transformed = profile.transform(RelabelCandidates({"A": "B"}))
+
+    assert ranking_weights(transformed) == {ranking("B", "B", "C"): 1.0}
+    assert transformed.candidates == ("A", "B", "C")
+
+
+def test_relabel_candidates_onto_an_existing_candidate_collapses_a_tie_holding_both():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A", "B"}, {"C"}])], max_ranking_length=3)
+
+    transformed = profile.transform(RelabelCandidates({"A": "B"}))
+
+    assert ranking_weights(transformed) == {ranking("B", "C"): 1.0}
+
+
+def test_relabel_candidates_mapping_a_candidate_to_itself_returns_the_matrix_unchanged():
+    profile = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}, {"B"}, {"A"}])], candidates=["A", "B", "C"]
+    )
+    relabel = RelabelCandidates({"A": "A"})
+
+    assert relabel.transform_matrix(profile._matrix, np.random.default_rng(0)) is profile._matrix
+    assert ranking_weights(profile.transform(relabel)) == {ranking("A", "B", "A"): 1.0}
+
+
+def test_relabel_candidates_with_a_repeated_candidate_conserves_weight_for_any_selection():
+    profile = RankProfile(
+        ballots=[
+            RankBallot(ranking=[{"A"}, {"B"}, {"C"}], weight=99),
+            RankBallot(ranking=[{"C"}, {"A"}, {"A"}], weight=1),
+        ],
+        candidates=["A", "B", "C"],
+    )
+
+    for seed in range(20):
+        transformed = profile.transform(RelabelCandidates({"A": "B", "B": "A"}), 0.1, rng=seed)
+
+        assert transformed.total_ballot_wt == 100
+
+
+def test_relabel_candidates_rejects_an_undeclared_candidate():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+
+    with pytest.raises(ValueError, match=r"\{'Z'\} not in the profile's candidates"):
+        profile.transform(RelabelCandidates({"Z": "A"}))
+
+
+def test_relabel_candidates_rejects_mapping_to_the_padding_symbol():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+
+    with pytest.raises(ValueError, match="cannot map a candidate to '~'"):
+        profile.transform(RelabelCandidates({"A": "~"}))
+
+
+@pytest.mark.parametrize("new_cand", [True, frozenset({"B", "C"}), 1.5])
+def test_relabel_candidates_rejects_mapping_to_a_non_candidate(new_cand):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+
+    with pytest.raises(TypeError, match="string or integer candidate names"):
+        profile.transform(RelabelCandidates({"A": new_cand}))
 
 
 def test_adjacent_swap_only_swaps_neighbors():

@@ -118,3 +118,19 @@ def test_jitter_is_reproducible_and_a_shared_generator_continues_its_stream():
     next_draw = score_weights(profile.transform(JitterScores(), rng=generator))
     assert first_draw == first
     assert next_draw != first_draw
+
+
+def test_jitter_keeps_a_zero_weight_row_unchanged():
+    profile = ScoreProfile(
+        ballots=[
+            ScoreBallot(scores={"A": 2, "B": 1}, weight=3),
+            ScoreBallot(scores={"A": 1, "B": 1}, weight=0),
+        ],
+        candidates=["A", "B"],
+    )
+
+    for seed in range(20):
+        jittered = JitterScores().transform_matrix(profile._matrix, np.random.default_rng(seed))
+
+        assert jittered.voter_weight_data.weights.tolist() == [1.0, 1.0, 1.0, 0.0]
+        assert jittered.scores[-1].tolist() == [1.0, 1.0]

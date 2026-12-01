@@ -1,4 +1,6 @@
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from copy import copy as shallow_copy
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -16,15 +18,99 @@ from votekit.types import Candidate
 
 
 @dataclass
+class RelabelCandidates:
+    """
+    ProfileTransform class to relabel candidates on every ballot by a mapping.
+
+    On every ballot, every occurrence of a candidate in ``mapping`` becomes the candidate it maps
+    to, including within ties, so ``{A, C}`` with ``{"A": "D"}`` becomes ``{D, C}``. Candidates map
+    to candidatess, so ``{"A": "B", "B": "C"}`` relabels A to B as B to C.
+
+    A candidate may map onto an existing candidate or new candidate. A new candidate is appended to
+    the matrix's candidates. Relabeled candidates stay in the matrix's candidates.
+
+    Relabeled candidate sets that are not already in the matrix are appended to its cand_sets.
+
+    Attributes:
+        mapping (Mapping[Candidate, Candidate]): Candidate relabeling dictionary.
+
+    Raises:
+        ValueError: A key of ``mapping`` is not one of the profile's candidates.
+        ValueError: A value of ``mapping`` is "~", which marks unranked positions.
+        TypeError: A value of ``mapping`` is not a string or a non-boolean integer.
+    """
+
+    mapping: Mapping[Candidate, Candidate]
+
+    def transform_matrix(self, matrix: RankMatrix, rng: np.random.Generator) -> RankMatrix:
+        undeclared_cands = set(self.mapping) - set(matrix.candidates)
+        if undeclared_cands:
+            raise ValueError(
+                f"RelabelCandidates got candidates {undeclared_cands} not in the profile's"
+                f" candidates {matrix.candidates}. Add them to profile prior to transform."
+            )
+        for new_cand in self.mapping.values():
+            if not isinstance(new_cand, (str, int)) or isinstance(new_cand, bool):
+                raise TypeError(
+                    "RelabelCandidates must map to string or integer candidate names, received"
+                    f" {new_cand!r}."
+                )
+            if new_cand == "~":
+                raise ValueError(
+                    "RelabelCandidates cannot map a candidate to '~', which marks unranked"
+                    " positions."
+                )
+
+        relabel_cands = {
+            orig_cand: new_cand
+            for orig_cand, new_cand in self.mapping.items()
+            if orig_cand != new_cand
+        }
+
+        if not relabel_cands:
+            return matrix
+
+        cand_sets = matrix.cand_sets
+        id_mapping = np.arange(EMPTY_SET_ID, EMPTY_SET_ID + len(cand_sets), dtype=np.intp)
+        cand_set_to_id = {
+            cand_set: cand_set_id for cand_set_id, cand_set in matrix.iter_candidate_sets()
+        }
+        # the reserved empty and unranked sets keep their IDs
+        for slot, cand_set in enumerate(cand_sets[2:], start=2):
+            if cand_set.isdisjoint(relabel_cands):
+                continue
+            relabeled_set = frozenset(relabel_cands.get(cand, cand) for cand in cand_set)
+            id_mapping[slot] = cand_set_to_id.setdefault(
+                relabeled_set, len(cand_set_to_id) + EMPTY_SET_ID
+            )
+
+        existing_cands = set(matrix.candidates)
+        added_cands = tuple(
+            dict.fromkeys(
+                new_cand for new_cand in relabel_cands.values() if new_cand not in existing_cands
+            )
+        )
+        relabeled_rankings = id_mapping[matrix.rankings - EMPTY_SET_ID]
+        relabeled_rankings.setflags(write=False)
+
+        relabeled_matrix = shallow_copy(matrix)
+        object.__setattr__(relabeled_matrix, "rankings", relabeled_rankings)
+        object.__setattr__(relabeled_matrix, "cand_sets", tuple(cand_set_to_id))
+        object.__setattr__(relabeled_matrix, "candidates", matrix.candidates + added_cands)
+        # relabeling onto an existing candidate can make two rankings equal
+        object.__setattr__(relabeled_matrix, "is_grouped", False)
+        return relabeled_matrix
+
+
+@dataclass
 class SwapCandidates:
     """
     ProfileTransform class to swap two candidates on every ballot.
 
-    Every candidate set holding one of the two candidates has it replaced by the other, so a tie
-    with one becomes a tie with the other. A set holding both, or neither, is unchanged. The swap
-    is a mapping over the matrix's candidate-set table, applied to all ballots at once,
-    regardless of the candidates' distance or order. Swapped sets that are not already in the
-    table are appended to it, and sets that are no longer used stay in the table.
+    On every ballot, ``candidate_a`` and ``candidate_b`` take each other's positions, including
+    within ties, so ``{A, C}`` becomes ``{B, C}``. The swap is a ``RelabelCandidates`` of the two
+    candidates as each other but swapping positions is ambiguous when a ballot ranks either
+    candidate multiple times, so such a ballot raises an error instead.
 
     Attributes:
         candidate_a (Candidate): Candidate to swap with candidate_b.
@@ -40,18 +126,15 @@ class SwapCandidates:
     candidate_b: Candidate
 
     def transform_matrix(self, matrix: RankMatrix, rng: np.random.Generator) -> RankMatrix:
-        undeclared_cands = {self.candidate_a, self.candidate_b} - set(matrix.candidates)
-        if undeclared_cands:
-            raise ValueError(
-                f"SwapCandidates got candidates {undeclared_cands} not in the profile's"
-                f" candidates {matrix.candidates}. Declare them before transforming."
-            )
+        swap = RelabelCandidates(
+            {self.candidate_a: self.candidate_b, self.candidate_b: self.candidate_a}
+        )
+        if self.candidate_a == self.candidate_b:
+            return matrix
 
         cand_sets = matrix.cand_sets
         has_a = np.fromiter((self.candidate_a in s for s in cand_sets), bool, len(cand_sets))
         has_b = np.fromiter((self.candidate_b in s for s in cand_sets), bool, len(cand_sets))
-
-        # fail before swapping if a ballot ranks either candidate in more than one position
         slots = matrix.rankings - EMPTY_SET_ID
         repeated = (np.count_nonzero(has_a[slots], axis=1) > 1) | (
             np.count_nonzero(has_b[slots], axis=1) > 1
@@ -61,26 +144,10 @@ class SwapCandidates:
             raise ValueError(
                 f"Cannot swap {self.candidate_a} and {self.candidate_b}: the ballot"
                 f" {matrix.get_ranking(row_idx)} ranks one of them in more than one position."
+                " Use RelabelCandidates to relabel every occurrence."
             )
 
-        # identity map from each candidate-set ID to its swapped ID; only sets holding exactly
-        # one of the two candidates change, and new swapped sets are appended to the table
-        id_mapping = np.arange(EMPTY_SET_ID, EMPTY_SET_ID + len(cand_sets), dtype=np.intp)
-        cand_set_to_id = {
-            cand_set: cand_set_id for cand_set_id, cand_set in matrix.iter_candidate_sets()
-        }
-        swap = {self.candidate_a: self.candidate_b, self.candidate_b: self.candidate_a}
-        for slot in np.flatnonzero(has_a != has_b):
-            swapped_set = frozenset(swap.get(candidate, candidate) for candidate in cand_sets[slot])
-            id_mapping[slot] = cand_set_to_id.setdefault(
-                swapped_set, len(cand_set_to_id) + EMPTY_SET_ID
-            )
-
-        return replace(
-            matrix,
-            rankings=id_mapping[slots],
-            cand_sets=tuple(cand_set_to_id),  # insertion order is ID order
-        )
+        return swap.transform_matrix(matrix, rng)
 
 
 @dataclass
@@ -129,7 +196,7 @@ class SwapAdjacentRankPositions:
         for left in range(num_positions - 1):
             pair_counts = swap_counts[:, left]
             swapped_matrix, unswapped_matrix = unswapped_matrix._apply_bin_mask(
-                pair_counts, rng=rng
+                pair_counts, rng_func=rng
             )
 
             swapped_columns = np.arange(num_positions)

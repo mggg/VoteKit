@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from fractions import Fraction
 from typing import cast
 
@@ -8,7 +9,7 @@ import pandas as pd
 import pytest
 
 from votekit.ballot import RankBallot, ScoreBallot
-from votekit.constants import END_OF_RANKING_SET
+from votekit.constants import END_OF_RANKING_ID, END_OF_RANKING_SET
 from votekit.exceptions import ProfileError
 from votekit.pref_profile import (
     CleanedRankProfile,
@@ -1159,6 +1160,35 @@ def score_matrix() -> ScoreMatrix:
     )._matrix
 
 
+@pytest.mark.parametrize("matrix_fixture", ["rank_matrix", "score_matrix"])
+def test_group_ballots_flags_the_matrix_as_grouped_and_returns_it_when_regrouped(
+    matrix_fixture, request
+):
+    matrix = request.getfixturevalue(matrix_fixture)
+    grouped = matrix.group_ballots()
+
+    assert not matrix.is_grouped
+    assert grouped.is_grouped
+    assert grouped.group_ballots() is grouped
+
+
+@pytest.mark.parametrize("matrix_fixture", ["rank_matrix", "score_matrix"])
+def test_row_selections_of_a_grouped_matrix_stay_grouped(matrix_fixture, request):
+    grouped = request.getfixturevalue(matrix_fixture).group_ballots()
+
+    selected, unselected = grouped._apply_bin_mask(np.ones(len(grouped), dtype=np.intp))
+
+    assert selected.is_grouped and unselected.is_grouped
+    assert grouped.apply_mask(np.ones(len(grouped), dtype=bool)).is_grouped
+
+
+def test_dataclass_replace_resets_the_grouped_flag(rank_matrix):
+    grouped = rank_matrix.group_ballots()
+
+    # replace may change the rows, so the result is not assumed to be grouped
+    assert not replace(grouped, rankings=grouped.rankings).is_grouped
+
+
 def test_bin_mask_returns_the_selected_and_unselected_rows(rank_matrix):
     selected, unselected = rank_matrix._apply_bin_mask(np.array([2, 0, 1]))
 
@@ -1188,9 +1218,9 @@ def test_bin_mask_without_rng_selects_the_first_voters_in_sorted_order(rank_matr
     ]
 
 
-def test_bin_mask_with_rng_splits_voters_into_disjoint_shares(rank_matrix):
+def test_bin_mask_with_rng_func_splits_voters_into_disjoint_shares(rank_matrix):
     selected, unselected = rank_matrix._apply_bin_mask(
-        np.array([1, 0, 0]), rng=np.random.default_rng(0)
+        np.array([1, 0, 0]), rng_func=np.random.default_rng(0)
     )
 
     selected_voters = selected.to_df()["Voter Set"].iloc[0]
@@ -1302,26 +1332,26 @@ def test_bin_mask_rejects_splitting_a_voter_set_not_matching_its_weight():
         matrix._apply_bin_mask(np.array([1]))
 
 
-def test_rank_matrix_where_finds_rows_with_a_ranking(rank_matrix):
-    a_only = np.array([frozenset({"A"}), END_OF_RANKING_SET], dtype=object)
+def test_rank_matrix_where_finds_rows_with_a_ranking_of_candidate_set_ids(rank_matrix):
+    a_only = rank_matrix.rankings[2].copy()
 
     assert rank_matrix.where(a_only).tolist() == [2]
 
 
 def test_rank_matrix_where_finds_no_row_for_an_absent_ranking(rank_matrix):
-    c_only = np.array([frozenset({"C"}), END_OF_RANKING_SET], dtype=object)
+    padding_only = np.array([END_OF_RANKING_ID, END_OF_RANKING_ID])
 
-    assert rank_matrix.where(c_only).tolist() == []
+    assert rank_matrix.where(padding_only).tolist() == []
 
 
 def test_rank_matrix_where_rejects_a_ranking_of_the_wrong_length(rank_matrix):
     with pytest.raises(ValueError, match="one entry per ranking position, 2"):
-        rank_matrix.where(np.array([frozenset({"A"})], dtype=object))
+        rank_matrix.where(rank_matrix.rankings[2, :1])
 
 
-def test_rank_matrix_where_rejects_entries_that_are_not_sets(rank_matrix):
-    with pytest.raises(TypeError, match="sets or frozensets"):
-        rank_matrix.where(np.array(["A", "~"], dtype=object))
+def test_rank_matrix_where_rejects_candidate_sets_instead_of_ids(rank_matrix):
+    with pytest.raises(TypeError, match="integer array of candidate-set IDs"):
+        rank_matrix.where(np.array([frozenset({"A"}), END_OF_RANKING_SET], dtype=object))
 
 
 def test_score_matrix_where_matches_nan_to_nan_and_not_to_zero(score_matrix):

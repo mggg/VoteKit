@@ -1,11 +1,12 @@
 import math
-from dataclasses import dataclass, replace
+from copy import copy as shallow_copy
+from dataclasses import dataclass
 
 import numpy as np
 
 from votekit.pref_profile.profile_matrix import ScoreMatrix
 from votekit.pref_profile.profile_transform.transform_utils import (
-    _split_per_voter,
+    _int_weights,
     _validate_one_voter_per_unit_weight,
 )
 
@@ -22,8 +23,9 @@ class JitterScores:
     Undeclared score columns are never drawn.
 
     Use with ``transform``, whose ``per_voter_probability`` selects the ballots to jitter. Each
-    selected voter receives its own move, so rows are split into one row per unit of weight. The
-    moves are drawn from the generator ``transform`` passes in, so its ``rng`` reproduces them.
+    selected voter receives its own move, so rows are split into one row per unit of weight. A
+    zero-weight ballot has no voters, so it is kept unchanged. The moves are drawn from the
+    generator ``transform`` passes in, so its ``rng`` reproduces them.
 
     Attributes:
         step (float, optional): Size of each move in score. Defaults to 1.0.
@@ -73,18 +75,26 @@ class JitterScores:
                     f" {max_matrix_score}. Set max_score to at least the profile's highest score."
                 )
 
-        voter_matrix = _split_per_voter(matrix)
+        voter_matrix = matrix._split_into_unit_weight_rows()
         unit_scores = voter_matrix.scores.copy()
 
-        row_idxs = np.arange(len(unit_scores))
+        row_idxs = np.flatnonzero(_int_weights(voter_matrix.voter_weight_data) > 0)
         jitter_columns = declared_columns[
-            rng.integers(0, len(declared_columns), size=len(unit_scores))
+            rng.integers(0, len(declared_columns), size=len(row_idxs))
         ]
-        score_moves = rng.choice([-self.step, self.step], size=len(unit_scores))
+        score_moves = rng.choice([-self.step, self.step], size=len(row_idxs))
 
         jittered_scores = np.maximum(unit_scores[row_idxs, jitter_columns] + score_moves, 0.0)
         if self.max_score is not None:
             jittered_scores = np.minimum(jittered_scores, self.max_score)
         unit_scores[row_idxs, jitter_columns] = jittered_scores
 
-        return replace(voter_matrix, scores=unit_scores)
+        unit_scores.setflags(write=False)
+
+        # the jittered matrix is valid without being validated again: scores stay non-negative and
+        # finite, unscored (NaN) entries stay unscored, and undeclared columns are never changed
+        jittered_matrix = shallow_copy(voter_matrix)
+        object.__setattr__(jittered_matrix, "scores", unit_scores)
+        # jittering can make two score rows equal
+        object.__setattr__(jittered_matrix, "is_grouped", False)
+        return jittered_matrix

@@ -5,7 +5,8 @@ class ProfileError(Exception):
 
 class TransformContractError(Exception):
     """
-    A user-defined transform or per-voter function broke the contract of ``perturb()``.
+    A user-defined transform or per-voter function broke the contract of ``map()`` or
+    ``transform()``.
     """
 
     def __init__(self, message: str):

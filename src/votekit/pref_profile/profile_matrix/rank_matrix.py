@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Sequence
 from copy import copy as shallow_copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Self
 
 import numpy as np
@@ -52,6 +52,10 @@ class RankMatrix:
         candidates (tuple[Candidate, ...]): Profile candidate universe, including declared
             candidates no ballot ranks. Candidates occurring only on zero-weight ballots or in
             unused table entries may be absent from this tuple.
+
+    Attributes:
+        is_grouped (bool): Whether every row holds a distinct ranking. Set by ``group_ballots()``,
+            so False means the rows may or may not be distinct. #TODO: check in from_df, from_array?
     """
 
     voter_weight_data: ProfileVoterWeightData
@@ -59,6 +63,7 @@ class RankMatrix:
     cand_sets: tuple[frozenset[Candidate], ...]
     ranking_columns: tuple[str, ...]
     candidates: tuple[Candidate, ...]
+    is_grouped: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         """
@@ -595,23 +600,31 @@ class RankMatrix:
         """
         Combine equal rankings in first-appearance order without dataframe conversion.
 
+        A matrix that ``is_grouped`` is returned as is.
+
         Returns:
-            RankMatrix: Grouped matrix with owned, read-only arrays. An empty result uses float64
-                weights. Immutable candidate and voter sets may be shared.
+            RankMatrix: Grouped matrix with owned, read-only arrays and ``is_grouped`` set. An
+                empty result uses float64 weights. Immutable candidate and voter sets may be
+                shared.
 
         Raises:
             ProfileError: A grouped floating-point weight overflows to a nonfinite value.
         """
+        if self.is_grouped:
+            return self
+
         first_rows_idx, group_ids = _group_ranking_rows(self.rankings)
         grouped_data = self.voter_weight_data.group_rows(first_rows_idx, group_ids)
 
-        return RankMatrix(
+        grouped_matrix = RankMatrix(
             voter_weight_data=grouped_data,
             rankings=self.rankings[first_rows_idx],
             cand_sets=self.cand_sets,
             ranking_columns=self.ranking_columns,
             candidates=self.candidates,
         )
+        object.__setattr__(grouped_matrix, "is_grouped", True)
+        return grouped_matrix
 
     def apply_mask(self, mask: NDArray[np.bool_]) -> RankMatrix:
         """
@@ -648,7 +661,7 @@ class RankMatrix:
         bin_mask: NDArray[np.intp],
         *,
         split_voters: bool = True,
-        rng: np.random.Generator | None = None,
+        rng_func: np.random.Generator | None = None,
     ) -> tuple[RankMatrix, RankMatrix]:
         """
         Masks each row's weight based on the bin mask, returning the selected and unselected rows.
@@ -656,14 +669,16 @@ class RankMatrix:
         The selected matrix has a row for each row with a positive weight in the bin_mask. The
         unselected matrix has a row for each row with weight leftover and keeps rows of weight 0.
         Each row repeats its source row's ranking and keeps its source index label. A selection of
-        validated rows remains valid, so construction is bypassed.
+        validated rows remains valid, so construction is bypassed, and a selection of a grouped
+        matrix stays grouped.
 
         Args:
             bin_mask (NDArray[np.intp]): Non-negative integer weight to mask out of each row, capped
                 at the row's weight.
             split_voters (bool, optional): Whether to split a row's voters between the parts, one
                 voter per unit of weight, rather than share them. Defaults to True.
-            rng (np.random.Generator, optional): Generator for choosing the selected voters.
+            rng_func (np.random.Generator | None, optional): Generator for choosing the selected
+                voters.
                 Defaults to None, which selects the first voters in sorted order.
 
         Returns:
@@ -675,7 +690,9 @@ class RankMatrix:
                 split row's voter set does not have one voter per unit of weight.
         """
         selected_data, selected_rows, unselected_data, unselected_rows = (
-            self.voter_weight_data._apply_bin_mask(bin_mask, split_voters=split_voters, rng=rng)
+            self.voter_weight_data._apply_bin_mask(
+                bin_mask, split_voters=split_voters, rng=rng_func
+            )
         )
 
         selected_rankings = self.rankings[selected_rows]
@@ -692,40 +709,104 @@ class RankMatrix:
 
         return selected_matrix, unselected_matrix
 
-    def where(self, ranking: NDArray[np.object_]) -> NDArray[np.intp]:
+    def _split_into_unit_weight_rows(self) -> RankMatrix:
         """
-        Find the rows holding exactly the given ranking.
+        Split each row into one row per voter, that is, per unit of weight.
+
+        Each voter's row repeats its source row's ranking and has weight 1. A row with a
+        non-empty voter set gives each of its rows one voter, in sorted order; a row without voters
+        gives its rows an empty voter set. A row of weight 0 has no voters, so it is kept as one
+        row of weight 0. Labels are reset. Repeating validated rows keeps them valid, so
+        construction is bypassed. The repeated rows are not distinct, so the result is not
+        ``is_grouped``. A matrix whose weights are all 0 or 1 is returned as is.
+
+        The weights must be integral, and a non-empty voter set must have one voter per unit of
+        weight, as ``_validate_one_voter_per_unit_weight`` checks.
+
+        Returns:
+            RankMatrix: Matrix with one row of weight 1 per voter, and one row of weight 0 per
+                zero-weight row.
+        """
+        split_data, repeats = self.voter_weight_data._split_into_unit_weight_rows()
+        if split_data is self.voter_weight_data:
+            return self
+
+        split_rankings = np.repeat(self.rankings, repeats, axis=0)
+        split_rankings.setflags(write=False)
+        split_matrix = shallow_copy(self)
+        object.__setattr__(split_matrix, "voter_weight_data", split_data)
+        object.__setattr__(split_matrix, "rankings", split_rankings)
+        object.__setattr__(split_matrix, "is_grouped", False)
+        return split_matrix
+
+    def _pad_rankings(self, num_ranking_positions: int) -> RankMatrix:
+        """
+        Pad every ranking with unranked positions to ``num_ranking_positions``.
+
+        Padding only appends ``END_OF_RANKING_ID`` positions, so the rankings stay valid and
+        construction is bypassed. Rows stay distinct, so ``is_grouped`` and labels are kept. A
+        matrix already ``num_ranking_positions`` wide is returned as is.
 
         Args:
-            ranking (NDArray[np.object_]): One set or frozenset of candidates per ranking position,
-                including trailing ``frozenset({"~"})`` padding, as in a row of
-                ``get_ranking_array()``.
+            num_ranking_positions (int): Number of ranking positions to pad to, at least
+                ``num_ranking_positions`` of the matrix.
+
+        Returns:
+            RankMatrix: Matrix with ``num_ranking_positions`` ranking positions and columns.
+
+        Raises:
+            ValueError: ``num_ranking_positions`` is fewer than the matrix's ranking positions.
+        """
+        if num_ranking_positions == self.num_ranking_positions:
+            return self
+        if num_ranking_positions < self.num_ranking_positions:
+            raise ValueError(
+                f"Cannot pad rankings of {self.num_ranking_positions} positions to fewer"
+                f" positions, {num_ranking_positions}."
+            )
+
+        padded_rankings = np.full(
+            (len(self), num_ranking_positions), END_OF_RANKING_ID, dtype=np.intp
+        )
+        padded_rankings[:, : self.num_ranking_positions] = self.rankings
+        padded_rankings.setflags(write=False)
+
+        padded_matrix = shallow_copy(self)
+        object.__setattr__(padded_matrix, "rankings", padded_rankings)
+        object.__setattr__(
+            padded_matrix,
+            "ranking_columns",
+            tuple(f"{RANKING_COLUMN_PREFIX}{i + 1}" for i in range(num_ranking_positions)),
+        )
+        return padded_matrix
+
+    def where(self, ranking_ids: NDArray[np.intp]) -> NDArray[np.intp]:
+        """
+        Find the rows holding exactly the given ranking, given as candidate-set IDs.
+
+        Args:
+            ranking_ids (NDArray[np.intp]): One candidate-set ID of this matrix per ranking
+                position, including trailing ``END_OF_RANKING_ID`` padding, as in a row of
+                ``rankings``.
 
         Returns:
             NDArray[np.intp]: Row index of each matching row, in row order. Empty if no row
                 matches.
 
         Raises:
-            TypeError: An entry is not a set or frozenset.
-            ValueError: The ranking does not have one entry per ranking position.
+            TypeError: ``ranking_ids`` is not an integer array.
+            ValueError: ``ranking_ids`` does not have one entry per ranking position.
         """
-        ranking = np.asarray(ranking, dtype=object)
-        if ranking.shape != (self.num_ranking_positions,):
+        ranking_ids = np.asarray(ranking_ids)
+        if ranking_ids.dtype.kind not in "iu":
+            raise TypeError("ranking_ids must be an integer array of candidate-set IDs.")
+        if ranking_ids.shape != (self.num_ranking_positions,):
             raise ValueError(
-                f"ranking must have one entry per ranking position, {self.num_ranking_positions},"
-                f" received shape {ranking.shape}."
+                "ranking_ids must have one entry per ranking position,"
+                f" {self.num_ranking_positions}, received shape {ranking_ids.shape}."
             )
-        if any(not isinstance(cand_set, (set, frozenset)) for cand_set in ranking):
-            raise TypeError("ranking entries must be sets or frozensets of candidates.")
 
-        cand_set_to_id = {
-            cand_set: cand_set_id for cand_set_id, cand_set in self.iter_candidate_sets()
-        }
-        ranking_ids = [cand_set_to_id.get(frozenset(cand_set)) for cand_set in ranking]
-        if None in ranking_ids:
-            return np.empty(0, dtype=np.intp)
-
-        return np.flatnonzero(np.all(self.rankings == np.array(ranking_ids, dtype=np.intp), axis=1))
+        return np.flatnonzero(np.all(self.rankings == ranking_ids, axis=1))
 
 
 def _group_ranking_rows(rankings: NDArray[np.intp]) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
@@ -782,10 +863,15 @@ def _concatenate_rank_matrices(
     Args:
         matrices (Sequence[RankMatrix]): Nonempty sequence of matrices in source row order.
         candidates (tuple[Candidate, ...]): Combined candidate universe.
-        max_ranking_length (int): Output width, at least each source matrix's width.
+        max_ranking_length (int): Output width, at least the width of each source matrix that
+            has rows. A matrix without rows may be wider, since it has no rankings to keep.
 
     Returns:
         RankMatrix: Owned combined arrays with a canonical candidate-set table and reset labels.
+
+    Raises:
+        ValueError: A source matrix with rows is wider than ``max_ranking_length``, so rankings
+            would be cut.
     """
     data = _concatenate_voter_weight_data([matrix.voter_weight_data for matrix in matrices])
     rankings = np.full((len(data), max_ranking_length), END_OF_RANKING_ID, dtype=np.intp)
@@ -800,8 +886,18 @@ def _concatenate_rank_matrices(
                 candidate_set, len(candidate_set_ids) + EMPTY_SET_ID
             )
 
+        if not len(matrix):
+            continue
+        if matrix.num_ranking_positions > max_ranking_length:
+            raise ValueError(
+                f"Cannot fit rankings of length {matrix.num_ranking_positions} into"
+                f" max_ranking_length {max_ranking_length}; rankings are only padded, never cut."
+            )
+
         end = offset + len(matrix)
-        rankings[offset:end, : matrix.rankings.shape[1]] = remapping[matrix.rankings - EMPTY_SET_ID]
+        rankings[offset:end, : matrix.num_ranking_positions] = remapping[
+            matrix.rankings - EMPTY_SET_ID
+        ]
         offset = end
 
     return RankMatrix(

@@ -522,6 +522,58 @@ class ProfileVoterWeightData:
         )
         return selected_data, selected_rows, unselected_data, unselected_rows
 
+    def _split_into_unit_weight_rows(self) -> tuple[ProfileVoterWeightData, NDArray[np.int64]]:
+        """
+        Split each row into one row per voter, that is, per unit of weight.
+
+        Each voter's row has weight 1, in the data's weight kind. A row with a non-empty voter set
+        gives each of its rows one voter, in sorted order; a row without voters gives its rows an
+        empty voter set. A row of weight 0 has no voters, so it is kept as one row of weight 0.
+        Labels are reset. Data whose weights are all 0 or 1 has nothing to split, so it is
+        returned as is.
+
+        The weights must be integral, and a non-empty voter set must have one voter per unit of
+        weight, as ``_validate_one_voter_per_unit_weight`` checks.
+
+        Returns:
+            tuple[ProfileVoterWeightData, NDArray[np.int64]]: The split data, and how many rows
+                each source row is repeated into, at least 1.
+        """
+        if self.weight_kind is WeightKind.FRACTION:
+            int_weights = np.array([int(weight) for weight in self.weights], dtype=np.int64)
+        else:
+            int_weights = self.weights.astype(np.int64)
+
+        # a zero-weight row still gets one row, of weight 0
+        repeats = np.maximum(int_weights, 1)
+        if np.all(repeats == 1):
+            return self, repeats
+
+        unit_weights = np.repeat(np.minimum(int_weights, 1), repeats)
+        if self.weight_kind is WeightKind.FRACTION:
+            split_weights = np.array([Fraction(0), Fraction(1)], dtype=object)[unit_weights]
+        else:
+            split_weights = unit_weights.astype(np.float64)
+
+        split_voter_sets = None
+        if self.voter_sets is not None:
+            # rows with no voter or one voter are already split by repeating their voter set
+            split_voter_sets = np.repeat(self.voter_sets, repeats)
+            starts = np.cumsum(repeats) - repeats
+            for row in np.flatnonzero(repeats > 1):
+                voter_set = self.voter_sets[row]
+                if voter_set:
+                    split_voter_sets[starts[row] : starts[row] + repeats[row]] = [
+                        frozenset({voter}) for voter in sorted(voter_set, key=str)
+                    ]
+
+        split_data = ProfileVoterWeightData(
+            weights=split_weights,
+            voter_sets=split_voter_sets,
+            weight_kind=self.weight_kind,
+        )
+        return split_data, repeats
+
 
 def _sum_grouped_float_weights(
     weights: NDArray[np.float64],
