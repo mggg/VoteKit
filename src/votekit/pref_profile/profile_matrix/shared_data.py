@@ -420,6 +420,160 @@ class ProfileVoterWeightData:
 
         return data
 
+    def _apply_bin_mask(
+        self,
+        bin_mask: NDArray[np.intp],
+        *,
+        split_voters: bool = True,
+        rng: np.random.Generator | None = None,
+    ) -> tuple[
+        ProfileVoterWeightData, NDArray[np.bool_], ProfileVoterWeightData, NDArray[np.bool_]
+    ]:
+        """
+        Splits each row's weight based on the bin mask, leaving the rest as the unselected weight.
+
+        A row is selected if its bin mask has positive weight. The masked row will only have weight
+        up to its bin mask value. Leftover weight of that row remains unselected.
+
+        With ``split_voters``, a non-empty voter set is split amongst the selected/unselected weight
+        of the row. Their voter sets are sorted, then sampled by ``rng`` if True. If False, a split
+        row's parts keep the row's whole voter set, e.g. when weight moves fractionally and cannot
+        be traced to individual voters.
+
+        Args:
+            bin_mask (NDArray[np.intp]): Non-negative integer weight to mask out of each row, capped
+                at the row's weight.
+            split_voters (bool, optional): Whether to split a row's voters between the parts
+                rather than share them. Defaults to True.
+            rng (np.random.Generator, optional): Generator for choosing the selected voters.
+                Defaults to None, which selects the first voters in sorted order.
+
+        Returns:
+            tuple[ProfileVoterWeightData, NDArray[np.bool_], ProfileVoterWeightData,
+            NDArray[np.bool_]]: Data of the selected rows and which rows are selected, then data
+                of the unselected rows and which rows are unselected. Weights keep the original
+                weight kind.
+
+        Raises:
+            TypeError: bin_mask is not an integer array.
+            ValueError: bin_mask does not have one entry per row, or has a negative entry.
+            ValueError: ``split_voters`` is set and a split row's voter set does not have one voter
+                per unit of weight.
+        """
+        if not isinstance(bin_mask, np.ndarray) or bin_mask.dtype.kind not in "iu":
+            raise TypeError("bin_mask must be an integer numpy array.")
+        if bin_mask.shape != (len(self),):
+            raise ValueError(f"bin_mask must have shape ({len(self)},), not {bin_mask.shape}.")
+        if np.any(bin_mask < 0):
+            raise ValueError("bin_mask entries must be non-negative.")
+
+        # a bin_mask above a row's weight masks out the whole row
+        masked_weights = np.minimum(bin_mask, self.weights)
+        remaining_weights = self.weights - masked_weights
+
+        selected_rows = np.asarray(masked_weights > 0, dtype=bool)
+        unselected_rows = np.asarray(remaining_weights > 0, dtype=bool) | ~selected_rows
+
+        if self.weight_kind is WeightKind.FRACTION:
+            selected_weights = np.empty(int(selected_rows.sum()), dtype=object)
+            selected_weights[:] = [Fraction(weight) for weight in masked_weights[selected_rows]]
+        else:
+            selected_weights = masked_weights[selected_rows]
+
+        unselected_weights = remaining_weights[unselected_rows]
+
+        selected_voter_sets = unselected_voter_sets = None
+        if self.voter_sets is not None:
+            selected_voter_sets = self.voter_sets.copy()
+            unselected_voter_sets = self.voter_sets.copy()
+            if split_voters:
+                for row in np.flatnonzero(selected_rows & unselected_rows):
+                    voter_set = self.voter_sets[row]
+                    if not voter_set:
+                        continue
+                    if len(voter_set) != self.weights[row]:
+                        raise ValueError(
+                            "A row split by the bin_mask must have one voter per unit of weight."
+                            f" Row {row} has a voter set of size {len(voter_set)} but"
+                            f" weight {self.weights[row]}."
+                        )
+                    voters = sorted(voter_set, key=str)
+                    if rng is not None:
+                        rng.shuffle(voters)
+                    num_selected = int(bin_mask[row])
+                    selected_voter_sets[row] = frozenset(voters[:num_selected])
+                    unselected_voter_sets[row] = frozenset(voters[num_selected:])
+            selected_voter_sets = selected_voter_sets[selected_rows]
+            unselected_voter_sets = unselected_voter_sets[unselected_rows]
+
+        labels = self.ballot_index if self.ballot_index is not None else np.arange(len(self))
+
+        selected_data = ProfileVoterWeightData(
+            weights=selected_weights,
+            voter_sets=selected_voter_sets,
+            weight_kind=self.weight_kind,
+            ballot_index=labels[selected_rows],
+        )
+        unselected_data = ProfileVoterWeightData(
+            weights=unselected_weights,
+            voter_sets=unselected_voter_sets,
+            weight_kind=self.weight_kind,
+            ballot_index=labels[unselected_rows],
+        )
+        return selected_data, selected_rows, unselected_data, unselected_rows
+
+    def _split_into_unit_weight_rows(self) -> tuple[ProfileVoterWeightData, NDArray[np.int64]]:
+        """
+        Split each row into one row per voter, that is, per unit of weight.
+
+        Each voter's row has weight 1, in the data's weight kind. A row with a non-empty voter set
+        gives each of its rows one voter, in sorted order; a row without voters gives its rows an
+        empty voter set. A row of weight 0 has no voters, so it is kept as one row of weight 0.
+        Labels are reset. Data whose weights are all 0 or 1 has nothing to split, so it is
+        returned as is.
+
+        The weights must be integral, and a non-empty voter set must have one voter per unit of
+        weight, as ``_validate_one_voter_per_unit_weight`` checks.
+
+        Returns:
+            tuple[ProfileVoterWeightData, NDArray[np.int64]]: The split data, and how many rows
+                each source row is repeated into, at least 1.
+        """
+        if self.weight_kind is WeightKind.FRACTION:
+            int_weights = np.array([int(weight) for weight in self.weights], dtype=np.int64)
+        else:
+            int_weights = self.weights.astype(np.int64)
+
+        # a zero-weight row still gets one row, of weight 0
+        repeats = np.maximum(int_weights, 1)
+        if np.all(repeats == 1):
+            return self, repeats
+
+        unit_weights = np.repeat(np.minimum(int_weights, 1), repeats)
+        if self.weight_kind is WeightKind.FRACTION:
+            split_weights = np.array([Fraction(0), Fraction(1)], dtype=object)[unit_weights]
+        else:
+            split_weights = unit_weights.astype(np.float64)
+
+        split_voter_sets = None
+        if self.voter_sets is not None:
+            # rows with no voter or one voter are already split by repeating their voter set
+            split_voter_sets = np.repeat(self.voter_sets, repeats)
+            starts = np.cumsum(repeats) - repeats
+            for row in np.flatnonzero(repeats > 1):
+                voter_set = self.voter_sets[row]
+                if voter_set:
+                    split_voter_sets[starts[row] : starts[row] + repeats[row]] = [
+                        frozenset({voter}) for voter in sorted(voter_set, key=str)
+                    ]
+
+        split_data = ProfileVoterWeightData(
+            weights=split_weights,
+            voter_sets=split_voter_sets,
+            weight_kind=self.weight_kind,
+        )
+        return split_data, repeats
+
 
 def _sum_grouped_float_weights(
     weights: NDArray[np.float64],

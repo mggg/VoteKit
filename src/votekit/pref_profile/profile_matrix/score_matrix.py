@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from copy import copy as shallow_copy
 from dataclasses import dataclass, field
 from typing import Self
 
@@ -339,36 +340,186 @@ class ScoreMatrix:
             candidates=self.candidates,
         )
 
+    def apply_mask(self, mask: NDArray[np.bool_]) -> ScoreMatrix:
+        """
+        Select rows with a boolean mask, retaining source index labels and the score columns.
+
+        A selection of validated rows remains valid, so construction is bypassed.
+
+        Args:
+            mask (NDArray[np.bool_]): One flag per ballot; True rows are kept in source order.
+
+        Returns:
+            ScoreMatrix: Selected rows with owned, read-only scores and explicit ballot index
+                labels (i.e. voter_weight_data.ballot_index will not be None).
+
+        Raises:
+            TypeError: The mask does not have boolean dtype.
+            ValueError: The mask is not one flag per ballot.
+        """
+        # Validates the mask before the scores are indexed.
+        data = self.voter_weight_data.apply_mask(mask)
+
+        scores = self.scores[mask]
+        scores.setflags(write=False)
+
+        matrix = shallow_copy(self)
+        object.__setattr__(matrix, "voter_weight_data", data)
+        object.__setattr__(matrix, "scores", scores)
+
+        return matrix
+
+    def _apply_bin_mask(
+        self,
+        bin_mask: NDArray[np.intp],
+        *,
+        split_voters: bool = True,
+        rng_func: np.random.Generator | None = None,
+    ) -> tuple[ScoreMatrix, ScoreMatrix]:
+        """
+        Masks each row's weight based on the bin mask, returning the selected and unselected rows.
+
+        The selected matrix has a row for each row with a positive weight in the bin_mask. The
+        unselected matrix has a row for each row with weight leftover and keeps rows of weight 0.
+        Each row repeats its source row's scores and keeps its source index label. A selection of
+        validated rows remains valid, so construction is bypassed.
+
+        Args:
+            bin_mask (NDArray[np.intp]): Non-negative integer weight to mask out of each row, capped
+                at the row's weight.
+            split_voters (bool, optional): Whether to split a row's voters between the parts, one
+                voter per unit of weight, rather than share them. Defaults to True.
+            rng_func (np.random.Generator | None, optional): Generator for choosing the selected
+                voters. Defaults to None, which selects the first voters in sorted order.
+
+        Returns:
+            tuple[ScoreMatrix, ScoreMatrix]: The selected rows and the unselected rows.
+
+        Raises:
+            TypeError: bin_mask is not an integer array.
+            ValueError: bin_mask does not have one entry per row or has a negative entry, or a
+                split row's voter set does not have one voter per unit of weight.
+        """
+        selected_data, selected_rows, unselected_data, unselected_rows = (
+            self.voter_weight_data._apply_bin_mask(
+                bin_mask, split_voters=split_voters, rng=rng_func
+            )
+        )
+
+        selected_scores = self.scores[selected_rows]
+        selected_scores.setflags(write=False)
+        selected_matrix = shallow_copy(self)
+        object.__setattr__(selected_matrix, "voter_weight_data", selected_data)
+        object.__setattr__(selected_matrix, "scores", selected_scores)
+
+        unselected_scores = self.scores[unselected_rows]
+        unselected_scores.setflags(write=False)
+        unselected_matrix = shallow_copy(self)
+        object.__setattr__(unselected_matrix, "voter_weight_data", unselected_data)
+        object.__setattr__(unselected_matrix, "scores", unselected_scores)
+
+        return selected_matrix, unselected_matrix
+
+    def _split_into_unit_weight_rows(self) -> ScoreMatrix:
+        """
+        Split each row into one row per voter. There is one voter per unit of weight.
+
+        Each voter's row repeats its source row's scores and has weight 1. A row with a
+        non-empty voter set gives each of its rows one voter, in sorted order; a row without voters
+        gives its rows an empty voter set. A row of weight 0 has no voters, so it is kept as one
+        row of weight 0. Labels are reset to None. Already validated rows are repeated, so
+        construction is bypassed. A matrix whose weights are all 0 or 1 is returned as is.
+
+        The weights must be integral, and a non-empty voter set must have one voter per unit of
+        weight.
+
+        Returns:
+            ScoreMatrix: Matrix with one row of weight 1 per voter, and one row of weight 0 per
+                zero-weight row.
+        """
+        split_data, repeats = self.voter_weight_data._split_into_unit_weight_rows()
+        if split_data is self.voter_weight_data:
+            return self
+
+        split_scores = np.repeat(self.scores, repeats, axis=0)
+        split_scores.setflags(write=False)
+        split_matrix = shallow_copy(self)
+        object.__setattr__(split_matrix, "voter_weight_data", split_data)
+        object.__setattr__(split_matrix, "scores", split_scores)
+        return split_matrix
+
+    def where(self, scores: NDArray) -> NDArray[np.intp]:
+        """
+        Find the rows holding exactly the given scores, with NaN matching NaN.
+
+        Args:
+            scores (NDArray): One score per score column, in score-column order, with NaN for
+                unscored, as in a row of ``scores``.
+
+        Returns:
+            NDArray[np.intp]: Row index of each matching row, in row order. Empty if no row
+                matches.
+
+        Raises:
+            ValueError: The scores do not have one entry per score column.
+        """
+        scores = np.asarray(scores, dtype=np.float64)
+        if scores.shape != (len(self.score_columns),):
+            raise ValueError(
+                f"scores must have one entry per score column, {len(self.score_columns)},"
+                f" received shape {scores.shape}."
+            )
+
+        matches = (self.scores == scores) | (np.isnan(self.scores) & np.isnan(scores))
+        return np.flatnonzero(np.all(matches, axis=1))
+
 
 def _concatenate_score_matrices(
-    matrices: Sequence[ScoreMatrix], candidates: tuple[Candidate, ...]
+    matrices: Sequence[ScoreMatrix],
+    candidates: tuple[Candidate, ...],
+    *,
+    keep_undeclared_columns: bool = False,
 ) -> ScoreMatrix:
     """
     Concatenate score rows, aligning columns to the combined candidate universe.
 
+    By default the output columns are ``candidates``, and columns outside a source's declared
+    candidate universe are excluded from that source's rows. With ``keep_undeclared_columns``, the
+    output columns are the union of the sources' score columns, in order of first appearance, so
+    undeclared columns are kept, with NaN (unscored) where a matrix lacks a column.
+
     Args:
         matrices (Sequence[ScoreMatrix]): Nonempty sequence of matrices in source row order.
-        candidates (tuple[Candidate, ...]): Output column order and candidate universe.
+        candidates (tuple[Candidate, ...]): Output column order and candidate universe unless
+            ``keep_undeclared_columns`` is True.
+        keep_undeclared_columns (bool, optional): Whether to keep every source's score columns,
+            undeclared ones included, rather than align the columns to ``candidates``. Defaults
+            to False.
 
     Returns:
-        ScoreMatrix: Owned combined arrays with reset labels. Columns outside a source's
-            declared candidate universe are excluded from that source's rows.
+        ScoreMatrix: Owned combined arrays with reset labels.
     """
     data = _concatenate_voter_weight_data([matrix.voter_weight_data for matrix in matrices])
-    scores = np.full((len(data), len(candidates)), np.nan)
-    candidate_columns = {candidate: column for column, candidate in enumerate(candidates)}
+    if keep_undeclared_columns:
+        score_columns = tuple(
+            dict.fromkeys(cand for matrix in matrices for cand in matrix.score_columns)
+        )
+    else:
+        score_columns = candidates
+    scores = np.full((len(data), len(score_columns)), np.nan)
+    candidate_columns = {candidate: column for column, candidate in enumerate(score_columns)}
 
     offset = 0
     for matrix in matrices:
         end = offset + len(matrix)
         for column, candidate in enumerate(matrix.score_columns):
-            if candidate in matrix.candidates:
+            if keep_undeclared_columns or candidate in matrix.candidates:
                 scores[offset:end, candidate_columns[candidate]] = matrix.scores[:, column]
         offset = end
 
     return ScoreMatrix(
         voter_weight_data=data,
         scores=scores,
-        score_columns=candidates,
+        score_columns=score_columns,
         candidates=candidates,
     )
