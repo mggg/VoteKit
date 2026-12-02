@@ -36,9 +36,9 @@ class ProfileTransform(Protocol[MatrixT]):
     grouped as in the profile rather than split per voter.
 
     It must return a valid matrix of the same kind, and any candidate it adds to the profile's
-    candidates must have a valid candidate name. Names are not normalized. A ranking matrix with a
-    tie of more candidates than it has ranking positions is padded to fit. The result may change the
-    weights, the voter sets, or the ranking or score columns.
+    candidates must have a valid candidate name with no surrounding whitespace. A ranking matrix
+    with a tie of more candidates than it has ranking positions is padded to fit. The result may
+    change the weights, the voter sets, or the ranking or score columns.
 
     When no rows are left unselected (probability 1, or every voter selected and no zero-weight
     rows), the returned matrix becomes the profile, including its candidates and weight kind.

@@ -24,7 +24,6 @@ from votekit.pref_profile.profile_transform import (
     SwapAdjacentRankPositions,
     SwapCandidates,
 )
-from votekit.types import Candidate
 
 
 @pytest.fixture
@@ -40,8 +39,7 @@ def rank_profile() -> RankProfile:
 
 
 @pytest.fixture
-def labeled_profile() -> RankProfile:
-    """Ballots A > B and B > A whose Ballot Index is 10 and 20, not their row positions 0 and 1."""
+def index_labeled_profile() -> RankProfile:
     df = pd.DataFrame(
         {
             "Ranking_1": [frozenset({"A"}), frozenset({"B"})],
@@ -61,7 +59,6 @@ def score_profile() -> ScoreProfile:
 
 @pytest.fixture
 def undeclared_column_profile() -> ScoreProfile:
-    """Scores A 1 and B 2, with an unscored column Z that is not a declared candidate."""
     df = pd.DataFrame(
         {"A": [1.0], "B": [2.0], "Z": [np.nan], "Voter Set": [set()], "Weight": [1.0]}
     )
@@ -70,8 +67,7 @@ def undeclared_column_profile() -> ScoreProfile:
 
 
 @pytest.fixture
-def voter_profile() -> RankProfile:
-    """A > B for voters v1 and v2, and B > A for voter v3."""
+def nonempty_voter_set_profile() -> RankProfile:
     return RankProfile(
         ballots=[
             RankBallot(ranking=[{"A"}, {"B"}], weight=2, voter_set={"v1", "v2"}),
@@ -81,12 +77,12 @@ def voter_profile() -> RankProfile:
 
 
 @pytest.fixture
-def non_integral_profile() -> RankProfile:
+def non_integral_weight_profile() -> RankProfile:
     return RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=1.5)])
 
 
-class ReturnsVoterData:
-    """A ProfileTransform that returns the selected rows with the given weights and voter sets."""
+class ReplacesWeightsAndVoterSets:
+    """A ProfileTransform that replaces the weights and voter sets of the selected rows."""
 
     def __init__(self, weights: list[float], voter_sets: list[frozenset[str]] | None = None):
         self.weights = weights
@@ -103,35 +99,6 @@ class ReturnsVoterData:
             weight_kind=WeightKind.FLOAT,
         )
         return replace(matrix, voter_weight_data=data)
-
-
-def ranking(*positions: str | set[str]) -> tuple[frozenset[Candidate], ...]:
-    """A ranking from its positions: a candidate, a set of tied candidates, or set() if empty."""
-    return tuple(
-        frozenset({position}) if isinstance(position, str) else frozenset(position)
-        for position in positions
-    )
-
-
-def ranking_weights(profile: RankProfile) -> dict[tuple[frozenset[Candidate], ...], float]:
-    """Total weight of each ranking, with unranked padding dropped."""
-    matrix = profile._matrix
-    weights: dict[tuple[frozenset[Candidate], ...], float] = {}
-    for row_idx in range(len(matrix)):
-        ranked = matrix.get_ranking(row_idx)
-        weights[ranked] = weights.get(ranked, 0.0) + float(
-            matrix.voter_weight_data.weights[row_idx]
-        )
-    return weights
-
-
-def score_weights(profile: ScoreProfile) -> dict[tuple[float | None, ...], float]:
-    """Total weight of each (A, B) score pair, with unscored (NaN) shown as None."""
-    weights: dict[tuple[float | None, ...], float] = {}
-    for _, row in profile.to_df().iterrows():
-        scores = tuple(None if np.isnan(row[c]) else float(row[c]) for c in ("A", "B"))
-        weights[scores] = weights.get(scores, 0.0) + float(row["Weight"])
-    return weights
 
 
 def reverse(row, rng):
@@ -159,19 +126,21 @@ def test_transform_accepts_a_change_in_total_weight(rank_profile):
 
     transformed = rank_profile.transform(DropsSecondRow())
 
-    assert ranking_weights(transformed) == {ranking("A", "B", "C"): 2.0}
+    assert set(transformed.ballots) == {RankBallot(ranking=[{"A"}, {"B"}, {"C"}], weight=2.0)}
 
 
 def test_transform_accepts_non_integral_weights(rank_profile):
-    transformed = rank_profile.transform(ReturnsVoterData([1.5, 0.25]))
+    transformed = rank_profile.transform(ReplacesWeightsAndVoterSets([1.5, 0.25]))
 
     assert transformed.to_df()["Weight"].tolist() == [1.5, 0.25]
 
 
-def test_transform_accepts_changed_voter_sets(voter_profile):
+def test_transform_accepts_changed_voter_sets(nonempty_voter_set_profile):
     voter_sets = [frozenset({"v1", "v9"}), frozenset({"v1"})]
 
-    transformed = voter_profile.transform(ReturnsVoterData([2, 1], voter_sets))
+    transformed = nonempty_voter_set_profile.transform(
+        ReplacesWeightsAndVoterSets([2, 1], voter_sets)
+    )
 
     assert transformed.to_df()["Voter Set"].tolist() == voter_sets
 
@@ -196,14 +165,20 @@ def test_transform_at_probability_one_follows_the_returned_ranking_length(rank_p
     transformed = rank_profile.transform(DropsLastColumn())
 
     assert transformed.max_ranking_length == 2
-    assert ranking_weights(transformed) == {ranking("A", "B"): 2.0, ranking("B", "A"): 1.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"A"}, {"B"}], weight=2.0),
+        RankBallot(ranking=[{"B"}, {"A"}], weight=1.0),
+    }
 
 
 def test_transform_keeps_the_ranking_length_of_unselected_voters(rank_profile):
     transformed = rank_profile.transform(DropsLastColumn(), only_ballots_starting_with_b)
 
     assert transformed.max_ranking_length == 3
-    assert ranking_weights(transformed) == {ranking("A", "B", "C"): 2.0, ranking("B", "A"): 1.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"A"}, {"B"}, {"C"}], weight=2.0),
+        RankBallot(ranking=[{"B"}, {"A"}], weight=1.0),
+    }
 
 
 def test_transform_widens_for_more_ranking_columns_and_adds_their_candidates(rank_profile):
@@ -265,7 +240,7 @@ def test_transform_aligns_reordered_score_columns_by_candidate(score_profile):
 
     transformed = score_profile.transform(ReversesColumns())
 
-    assert score_weights(transformed) == {(1.0, 2.0): 1.0}
+    assert set(transformed.ballots) == {ScoreBallot(scores={"A": 1.0, "B": 2.0}, weight=1.0)}
 
 
 def test_transform_adds_a_new_score_column_and_its_candidate():
@@ -341,7 +316,7 @@ def test_ranking_function_rejects_tilde_inside_a_candidate_set(rank_profile):
         )
 
 
-def test_ranking_function_errors_show_the_ballot(labeled_profile):
+def test_ranking_function_errors_show_the_ballot(index_labeled_profile):
     def unwrap_first_place_cand_B(row, rng):
         if row[0] == {"B"}:
             row[0] = "B"
@@ -349,28 +324,36 @@ def test_ranking_function_errors_show_the_ballot(labeled_profile):
 
     ballot = "(frozenset({'B'}), frozenset({'A'}))"
     with pytest.raises(TransformContractError, match=re.escape(f"for the ballot {ballot}")):
-        labeled_profile.map(unwrap_first_place_cand_B)
+        index_labeled_profile.map(unwrap_first_place_cand_B)
 
 
 def test_ranking_function_at_probability_one_may_shorten_the_rankings(rank_profile):
     transformed = rank_profile.map(lambda row, rng: row[:1])
 
     assert transformed.max_ranking_length == 1
-    assert ranking_weights(transformed) == {ranking("A"): 2.0, ranking("B"): 1.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"A"}], weight=2.0),
+        RankBallot(ranking=[{"B"}], weight=1.0),
+    }
 
 
 def test_ranking_function_pads_a_shorter_ranking_to_fit_unselected_voters(rank_profile):
     transformed = rank_profile.map(lambda row, rng: row[:1], only_ballots_starting_with_b)
 
     assert transformed.max_ranking_length == 3
-    assert ranking_weights(transformed) == {ranking("A", "B", "C"): 2.0, ranking("B"): 1.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"A"}, {"B"}, {"C"}], weight=2.0),
+        RankBallot(ranking=[{"B"}], weight=1.0),
+    }
 
 
 def test_ranking_function_widens_for_a_longer_ranking(rank_profile):
     transformed = rank_profile.map(lambda row, rng: [*row, frozenset({"D"})], 0.5, rng=0)
 
     assert transformed.max_ranking_length == 4
-    assert ranking("A", "B", "C", "D") in ranking_weights(transformed)
+    assert (frozenset({"A"}), frozenset({"B"}), frozenset({"C"}), frozenset({"D"})) in {
+        ballot.ranking for ballot in transformed.ballots
+    }
 
 
 def test_ranking_function_widens_for_a_tie_longer_than_max_ranking_length():
@@ -383,7 +366,7 @@ def test_ranking_function_widens_for_a_tie_longer_than_max_ranking_length():
     transformed = profile.map(lambda row, rng: [frozenset({"A", "B", "C"}), END_OF_RANKING_SET])
 
     assert transformed.max_ranking_length == 3
-    assert ranking_weights(transformed) == {ranking({"A", "B", "C"}): 1.0}
+    assert set(transformed.ballots) == {RankBallot(ranking=[{"A", "B", "C"}], weight=1.0)}
 
 
 def test_ranking_function_adds_a_new_candidate_after_the_profile_candidates(rank_profile):
@@ -408,11 +391,10 @@ def test_ranking_function_can_rank_a_non_cast_candidate():
     )
     transformed = profile.map(add_cand_to_cast)
 
-    assert ranking_weights(transformed) == {ranking("A", "B", "new_cand"): 2.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"A"}, {"B"}, {"new_cand"}], weight=2.0)
+    }
     assert transformed.candidates == ("A", "B", "new_cand")
-
-
-# map: per voter or by ballot type
 
 
 def test_by_ballot_type_calls_once_per_ballot_type(rank_profile):
@@ -439,8 +421,8 @@ def test_per_voter_calls_once_per_voter(rank_profile):
     assert len(calls) == 3
 
 
-def test_by_ballot_type_keeps_each_row_with_its_weight_and_voters(voter_profile):
-    df = voter_profile.map(reverse, apply_by_ballot_type=True).to_df()
+def test_by_ballot_type_keeps_each_row_with_its_weight_and_voters(nonempty_voter_set_profile):
+    df = nonempty_voter_set_profile.map(reverse, apply_by_ballot_type=True).to_df()
 
     assert df["Weight"].tolist() == [2.0, 1.0]
     assert df["Voter Set"].tolist() == [frozenset({"v1", "v2"}), frozenset({"v3"})]
@@ -464,11 +446,8 @@ def test_row_function_receives_a_writeable_copy(score_profile):
 
     transformed = score_profile.map(double)
 
-    assert score_weights(transformed) == {(2.0, 4.0): 1.0}
-    assert score_weights(score_profile) == {(1.0, 2.0): 1.0}
-
-
-# map: returned scores
+    assert set(transformed.ballots) == {ScoreBallot(scores={"A": 2.0, "B": 4.0}, weight=1.0)}
+    assert set(score_profile.ballots) == {ScoreBallot(scores={"A": 1.0, "B": 2.0}, weight=1.0)}
 
 
 def test_score_function_rejects_non_numeric_scores(score_profile):
@@ -517,13 +496,13 @@ def test_score_function_may_leave_an_undeclared_column_at_zero_or_unscored(
     assert unscored.to_df()["Z"].isna().all()
 
 
-# selecting voters
-
-
 def test_default_probability_maps_every_voter(rank_profile):
     transformed = rank_profile.map(reverse)
 
-    assert ranking_weights(transformed) == {ranking("C", "B", "A"): 2.0, ranking("A", "B"): 1.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"C"}, {"B"}, {"A"}], weight=2.0),
+        RankBallot(ranking=[{"A"}, {"B"}], weight=1.0),
+    }
 
 
 def test_zero_probability_leaves_every_ballot_unchanged(rank_profile):
@@ -545,7 +524,10 @@ def test_zero_probability_leaves_a_score_profile_unchanged(score_profile):
 def test_probability_function_chooses_which_rows_to_map(rank_profile):
     transformed = rank_profile.map(reverse, only_ballots_starting_with_b)
 
-    assert ranking_weights(transformed) == {ranking("A", "B", "C"): 2.0, ranking("A", "B"): 1.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"A"}, {"B"}, {"C"}], weight=2.0),
+        RankBallot(ranking=[{"A"}, {"B"}], weight=1.0),
+    }
 
 
 def test_probability_rejects_a_non_real_number(rank_profile):
@@ -591,17 +573,20 @@ def test_probability_function_returning_a_boolean_selects_the_matching_ballots()
     reversed_a_first = ranked.map(reverse, lambda row: row[0] == frozenset({"A"}), rng=0)
     doubled_above_3 = scored.map(double, lambda row: row[0] > 3, rng=0)
 
-    assert ranking_weights(reversed_a_first) == {ranking("B", "A"): 5.0}
-    assert score_weights(doubled_above_3) == {(1.0, 1.0): 2.0, (8.0, 2.0): 3.0}
+    assert set(reversed_a_first.ballots) == {RankBallot(ranking=[{"B"}, {"A"}], weight=5.0)}
+    assert set(doubled_above_3.ballots) == {
+        ScoreBallot(scores={"A": 1.0, "B": 1.0}, weight=2.0),
+        ScoreBallot(scores={"A": 8.0, "B": 2.0}, weight=3.0),
+    }
 
 
 def test_probability_outside_the_range_is_reported_before_non_integral_weights(
-    non_integral_profile,
+    non_integral_weight_profile,
 ):
     with pytest.raises(ValueError, match="must lie in"):
-        non_integral_profile.map(reverse, 1.5, apply_by_ballot_type=True)
+        non_integral_weight_profile.map(reverse, 1.5, apply_by_ballot_type=True)
     with pytest.raises(TypeError, match="real number"):
-        non_integral_profile.transform(SwapCandidates("A", "B"), "0.5")
+        non_integral_weight_profile.transform(SwapCandidates("A", "B"), "0.5")
 
 
 def test_probability_rejects_a_value_above_one(rank_profile):
@@ -615,47 +600,44 @@ def test_probability_rejects_a_value_below_zero(rank_profile):
 
 
 def test_by_ballot_type_accepts_non_integral_weights_at_probability_zero_or_one(
-    non_integral_profile,
+    non_integral_weight_profile,
 ):
-    mapped = non_integral_profile.map(reverse, apply_by_ballot_type=True)
-    unchanged = non_integral_profile.map(reverse, 0.0, apply_by_ballot_type=True)
+    mapped = non_integral_weight_profile.map(reverse, apply_by_ballot_type=True)
+    unchanged = non_integral_weight_profile.map(reverse, 0.0, apply_by_ballot_type=True)
 
-    assert ranking_weights(mapped) == {ranking("B", "A"): 1.5}
-    assert ranking_weights(unchanged) == {ranking("A", "B"): 1.5}
-
-
-def test_transform_accepts_non_integral_weights_at_probability_one(non_integral_profile):
-    transformed = non_integral_profile.transform(SwapCandidates("A", "B"))
-
-    assert ranking_weights(transformed) == {ranking("B", "A"): 1.5}
+    assert set(mapped.ballots) == {RankBallot(ranking=[{"B"}, {"A"}], weight=1.5)}
+    assert set(unchanged.ballots) == {RankBallot(ranking=[{"A"}, {"B"}], weight=1.5)}
 
 
-def test_per_voter_rejects_non_integral_weights_at_probability_one(non_integral_profile):
+def test_transform_accepts_non_integral_weights_at_probability_one(non_integral_weight_profile):
+    transformed = non_integral_weight_profile.transform(SwapCandidates("A", "B"))
+
+    assert set(transformed.ballots) == {RankBallot(ranking=[{"B"}, {"A"}], weight=1.5)}
+
+
+def test_per_voter_rejects_non_integral_weights_at_probability_one(non_integral_weight_profile):
     with pytest.raises(ValueError, match="non-integral weights"):
-        non_integral_profile.map(reverse)
+        non_integral_weight_profile.map(reverse)
 
 
 def test_per_voter_at_probability_zero_maps_no_voter_so_accepts_non_integral_weights(
-    non_integral_profile,
+    non_integral_weight_profile,
 ):
-    unchanged = non_integral_profile.map(reverse, 0.0)
+    unchanged = non_integral_weight_profile.map(reverse, 0.0)
 
-    assert ranking_weights(unchanged) == {ranking("A", "B"): 1.5}
+    assert set(unchanged.ballots) == {RankBallot(ranking=[{"A"}, {"B"}], weight=1.5)}
 
 
-def test_sampling_voters_rejects_non_integral_weights(non_integral_profile):
+def test_sampling_voters_rejects_non_integral_weights(non_integral_weight_profile):
     with pytest.raises(ValueError, match="non-integral weights"):
-        non_integral_profile.map(reverse, 0.5)
+        non_integral_weight_profile.map(reverse, 0.5)
     with pytest.raises(ValueError, match="non-integral weights"):
-        non_integral_profile.transform(SwapCandidates("A", "B"), lambda row: 1.0)
+        non_integral_weight_profile.transform(SwapCandidates("A", "B"), lambda row: 1.0)
 
 
-def test_adjacent_swap_rejects_non_integral_weights_at_probability_one(non_integral_profile):
+def test_adjacent_swap_rejects_non_integral_weights_at_probability_one(non_integral_weight_profile):
     with pytest.raises(ValueError, match="non-integral weights"):
-        non_integral_profile.transform(SwapAdjacentRankPositions())
-
-
-# voter sets
+        non_integral_weight_profile.transform(SwapAdjacentRankPositions())
 
 
 def test_sampling_rejects_voter_sets_not_matching_weights_even_when_none_are_selected():
@@ -774,8 +756,8 @@ def test_probability_one_maps_every_row_including_zero_weight_rows():
     assert df["Ranking_1"].tolist() == [frozenset({"B"}), frozenset({"A"})]
 
 
-def test_transformed_profile_can_be_transformed_again(voter_profile):
-    once = voter_profile.transform(SwapAdjacentRankPositions(), 0.5, rng=0)
+def test_transformed_profile_can_be_transformed_again(nonempty_voter_set_profile):
+    once = nonempty_voter_set_profile.transform(SwapAdjacentRankPositions(), 0.5, rng=0)
     twice = once.map(reverse, 0.5, rng=1)
 
     assert twice.total_ballot_wt == 3
@@ -830,9 +812,6 @@ def test_zero_probability_still_checks_the_function_and_the_transform(rank_profi
         rank_profile.transform("not a transform", 0)
 
 
-# the generator
-
-
 def test_row_transform_fn_receives_the_generator_passed_as_rng(rank_profile):
     generator = np.random.default_rng(0)
     received = []
@@ -884,15 +863,12 @@ def test_per_voter_gives_each_voter_its_own_draw():
 
     transformed = profile.map(add_noise, rng=0)
 
-    assert len(score_weights(transformed)) > 1
+    assert len(transformed.ballots) > 1
 
 
 def test_row_transform_fn_rejects_return_of_a_non_sequence(rank_profile):
     with pytest.raises(TransformContractError, match="must return a 1D array or a sequence"):
         rank_profile.map(lambda row, rng: set(row))
-
-
-# map: grouping by ballot type
 
 
 def identity(row, rng):
@@ -949,9 +925,6 @@ def test_per_voter_is_the_default_and_calls_once_per_selected_voter(rank_profile
     assert len(calls) == 3
 
 
-# zero-weight ballots are never dropped
-
-
 @pytest.fixture
 def rank_profile_with_zero_weight() -> RankProfile:
     return RankProfile(
@@ -987,7 +960,10 @@ def test_probability_one_transforms_and_keeps_a_zero_weight_rank_row(
         reverse, apply_by_ballot_type=apply_by_ballot_type
     )
 
-    assert ranking_weights(transformed) == {ranking("C", "B", "A"): 2.0, ranking("A", "B"): 0.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"C"}, {"B"}, {"A"}], weight=2.0),
+        RankBallot(ranking=[{"A"}, {"B"}], weight=0.0),
+    }
 
 
 @pytest.mark.parametrize("apply_by_ballot_type", [False, True])
@@ -998,7 +974,10 @@ def test_probability_one_transforms_and_keeps_a_zero_weight_score_row(
         double, apply_by_ballot_type=apply_by_ballot_type
     )
 
-    assert score_weights(transformed) == {(2.0, None): 2.0, (None, 4.0): 0.0}
+    assert set(transformed.ballots) == {
+        ScoreBallot(scores={"A": 2.0}, weight=2.0),
+        ScoreBallot(scores={"B": 4.0}, weight=0.0),
+    }
 
 
 def test_transform_at_probability_one_transforms_and_keeps_a_zero_weight_row(
@@ -1006,7 +985,10 @@ def test_transform_at_probability_one_transforms_and_keeps_a_zero_weight_row(
 ):
     transformed = rank_profile_with_zero_weight.transform(SwapCandidates("A", "B"))
 
-    assert ranking_weights(transformed) == {ranking("B", "A", "C"): 2.0, ranking("A", "B"): 0.0}
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"B"}, {"A"}, {"C"}], weight=2.0),
+        RankBallot(ranking=[{"A"}, {"B"}], weight=0.0),
+    }
 
 
 @pytest.mark.parametrize("apply_by_ballot_type", [False, True])
@@ -1020,10 +1002,10 @@ def test_sampling_keeps_a_zero_weight_row_unchanged(
         double, 0.5, apply_by_ballot_type=apply_by_ballot_type, rng=0
     )
 
-    assert ranking_weights(ranked)[ranking("B", "A")] == 0.0
-    assert ranking("A", "B") not in ranking_weights(ranked)
-    assert score_weights(scored)[(None, 2.0)] == 0.0
-    assert (None, 4.0) not in score_weights(scored)
+    assert RankBallot(ranking=[{"B"}, {"A"}], weight=0) in ranked.ballots
+    assert (frozenset({"A"}), frozenset({"B"})) not in {ballot.ranking for ballot in ranked.ballots}
+    assert ScoreBallot(scores={"B": 2}, weight=0) in scored.ballots
+    assert {"B": 4.0} not in [ballot.scores for ballot in scored.ballots]
 
 
 def test_per_voter_identity_map_keeps_a_zero_weight_row():
@@ -1048,10 +1030,10 @@ def test_a_profile_of_only_zero_weights_keeps_every_row(probability):
 
     transformed = profile.map(identity, probability, rng=0)
 
-    assert ranking_weights(transformed) == {ranking("A", "B"): 0.0, ranking("B"): 0.0}
-
-
-# max_ranking_length comes from the ballots
+    assert set(transformed.ballots) == {
+        RankBallot(ranking=[{"A"}, {"B"}], weight=0.0),
+        RankBallot(ranking=[{"B"}], weight=0.0),
+    }
 
 
 def drop_last(row, rng):
@@ -1068,14 +1050,16 @@ def test_shortening_every_selected_ballot_shortens_the_profile(fifty_a_b_c, prob
     transformed = fifty_a_b_c.map(drop_last, probability, rng=0)
 
     # rng=0 selects every voter at 0.99999, so no unselected row keeps length 3
-    assert ranking_weights(transformed) == {ranking("A", "B"): 50.0}
+    assert set(transformed.ballots) == {RankBallot(ranking=[{"A"}, {"B"}], weight=50.0)}
     assert transformed.max_ranking_length == 2
 
 
 def test_unselected_voters_keep_their_ranking_length(fifty_a_b_c):
     transformed = fifty_a_b_c.map(drop_last, 0.5, rng=0)
 
-    assert ranking("A", "B", "C") in ranking_weights(transformed)
+    assert (frozenset({"A"}), frozenset({"B"}), frozenset({"C"})) in {
+        ballot.ranking for ballot in transformed.ballots
+    }
     assert transformed.max_ranking_length == 3
 
 
@@ -1115,7 +1099,7 @@ def test_an_unselected_zero_weight_row_keeps_its_ranking_length(probability, exp
     transformed = profile.map(drop_last, probability, rng=0)
 
     # rng=0 selects every voter at 0.99999, so only the zero-weight row is unselected
-    assert ranking_weights(transformed)[ranking("A", "B")] == 50.0
+    assert RankBallot(ranking=[{"A"}, {"B"}], weight=50) in transformed.ballots
     assert transformed.max_ranking_length == expected_length
 
 
@@ -1126,9 +1110,6 @@ def test_combining_parts_only_pads_and_never_cuts_a_ranking():
 
     with pytest.raises(ValueError, match="only padded, never cut"):
         _concatenate_rank_matrices([profile._matrix], profile.candidates, 2)
-
-
-# Fraction weights per voter
 
 
 @pytest.mark.parametrize("probability", [1.0, 0.5])
@@ -1156,9 +1137,6 @@ def test_fraction_weights_stay_fractions_per_voter(probability):
         assert sum(weights) == Fraction(5)
 
 
-# sampling voter sets
-
-
 def test_sampled_voter_sets_are_random():
     voters = [f"v{i}" for i in range(12)]
     profile = RankProfile(
@@ -1184,41 +1162,34 @@ class IdentityTransform:
         return matrix
 
 
-def identity_row(row, rng):
-    return row
-
-
-PROFILES_BY_KIND = {
-    "rank": {
-        1: lambda: RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=2)]),
-        2: lambda: RankProfile(
-            ballots=[
-                RankBallot(ranking=[{"A"}, {"B"}], weight=2),
-                RankBallot(ranking=[{"B"}, {"A"}], weight=1),
-            ]
+@pytest.mark.parametrize(
+    "profile, one_row_profile",
+    [
+        (
+            RankProfile(
+                ballots=[
+                    RankBallot(ranking=[{"A"}, {"B"}], weight=2),
+                    RankBallot(ranking=[{"B"}, {"A"}], weight=1),
+                ]
+            ),
+            RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=2)]),
         ),
-    },
-    "score": {
-        1: lambda: ScoreProfile(
-            ballots=[ScoreBallot(scores={"A": 1}, weight=2)], candidates=["A", "B"]
+        (
+            ScoreProfile(
+                ballots=[
+                    ScoreBallot(scores={"A": 1}, weight=2),
+                    ScoreBallot(scores={"B": 2}, weight=1),
+                ],
+                candidates=["A", "B"],
+            ),
+            ScoreProfile(ballots=[ScoreBallot(scores={"A": 1}, weight=2)], candidates=["A", "B"]),
         ),
-        2: lambda: ScoreProfile(
-            ballots=[
-                ScoreBallot(scores={"A": 1}, weight=2),
-                ScoreBallot(scores={"B": 2}, weight=1),
-            ],
-            candidates=["A", "B"],
-        ),
-    },
-}
-
-
-@pytest.mark.parametrize("kind", ["rank", "score"])
+    ],
+    ids=["rank", "score"],
+)
 @pytest.mark.parametrize("method", ["map", "transform"])
-def test_per_voter_probability_validation(kind, method):
-    profiles = {num_rows: make() for num_rows, make in PROFILES_BY_KIND[kind].items()}
-    profile = profiles[2]
-    valid = identity_row if method == "map" else IdentityTransform()
+def test_per_voter_probability_validation(profile, one_row_profile, method):
+    valid = identity if method == "map" else IdentityTransform()
 
     def run(probability, on=profile):
         return getattr(on, method)(valid, probability, rng=0)
@@ -1238,7 +1209,7 @@ def test_per_voter_probability_validation(kind, method):
         assert isinstance(run(lambda row, returned=returned: returned), type(profile))
 
     invalid_returns: list[tuple[RankProfile | ScoreProfile, object]] = [
-        (on, returned) for on in profiles.values() for returned in ([0.5], [])
+        (on, returned) for on in (one_row_profile, profile) for returned in ([0.5], [])
     ]
     invalid_returns += [(profile, returned) for returned in (float("nan"), 1.5, -0.1, "high", None)]
     for on, returned in invalid_returns:
@@ -1282,19 +1253,13 @@ def test_transform_with_an_unselected_zero_weight_row_keeps_the_profile_candidat
     assert transformed.candidates == ("A", "B", "C")
 
 
-class AddHalfToWeights:
-    def transform_matrix(self, matrix, rng):
-        weights = np.asarray(matrix.voter_weight_data.weights, dtype=np.float64) + 0.5
-        return replace(matrix, voter_weight_data=matrix.voter_weight_data.with_weights(weights))
-
-
 @pytest.fixture
 def fraction_profile() -> RankProfile:
     return RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=Fraction(10))])
 
 
 def test_transform_selecting_every_row_keeps_the_returned_float_weights(fraction_profile):
-    transformed = fraction_profile.transform(AddHalfToWeights())
+    transformed = fraction_profile.transform(ReplacesWeightsAndVoterSets([10.5]))
 
     weights = transformed.to_df()["Weight"].tolist()
     assert weights == [10.5]
@@ -1303,25 +1268,21 @@ def test_transform_selecting_every_row_keeps_the_returned_float_weights(fraction
 
 def test_transform_stacking_float_weights_under_fraction_weights_raises(fraction_profile):
     with pytest.raises(ProfileError):
-        fraction_profile.transform(AddHalfToWeights(), 0.5, rng=0)
+        fraction_profile.transform(ReplacesWeightsAndVoterSets([2.5]), 0.5, rng=0)
 
 
-def test_map_keeps_whitespace_in_a_new_candidate():
+def test_map_rejects_a_new_candidate_with_surrounding_whitespace():
     profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
 
-    transformed = profile.map(lambda row, rng: [frozenset({" Z "})])
-
-    assert transformed.candidates == ("A", "B", " Z ")
-    assert transformed._matrix.get_ranking(0) == (frozenset({" Z "}),)
+    with pytest.raises(ValueError, match="' Z ' added by row_transform_fn has surrounding"):
+        profile.map(lambda row, rng: [frozenset({" Z "})])
 
 
-def test_map_adds_a_name_with_whitespace_as_a_new_candidate():
+def test_map_rejects_a_name_with_whitespace_around_an_existing_candidate():
     profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
 
-    transformed = profile.map(lambda row, rng: [frozenset({" A "})])
-
-    assert transformed.candidates == ("A", "B", " A ")
-    assert transformed._matrix.get_ranking(0) == (frozenset({" A "}),)
+    with pytest.raises(ValueError, match="' A ' added by row_transform_fn has surrounding"):
+        profile.map(lambda row, rng: [frozenset({" A "})])
 
 
 @pytest.mark.parametrize("new_cand", ["a:b", -1])
@@ -1356,5 +1317,76 @@ def test_map_and_transform_do_not_warn_again_about_existing_str_and_int_candidat
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        profile.map(identity_row)
+        profile.map(identity)
         profile.transform(IdentityTransform())
+
+
+def test_transform_rejects_a_new_candidate_with_surrounding_whitespace():
+    ranked = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+    scored = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1})], candidates=["A"])
+
+    for profile in (ranked, scored):
+        with pytest.raises(ValueError, match="' Q ' added by profile_transform has surrounding"):
+            profile.transform(AddsCandidate(" Q "))
+
+
+def edits_its_row_in_place(row, rng):
+    row[0], row[1] = row[1], row[0]
+    return row
+
+
+@pytest.mark.parametrize("probability", [1.0, 0.5])
+def test_map_editing_its_row_in_place_leaves_the_original_profile_unchanged(
+    rank_profile, score_profile, probability
+):
+    for profile in (rank_profile, score_profile):
+        before = profile.to_df()
+
+        profile.map(edits_its_row_in_place, probability, rng=0)
+
+        pd.testing.assert_frame_equal(profile.to_df(), before)
+
+
+@pytest.fixture
+def zero_weight_undeclared_score_profile() -> ScoreProfile:
+    return ScoreProfile(
+        ballots=[
+            ScoreBallot(scores={"B": 1, "A": 0}, weight=4),
+            ScoreBallot(scores={"Z": 2}, weight=0),
+        ],
+        candidates=["A", "B", "C"],
+    )
+
+
+@pytest.mark.parametrize("method", ["map", "transform"])
+def test_score_profile_below_probability_one_keeps_an_undeclared_column_on_a_zero_weight_ballot(
+    zero_weight_undeclared_score_profile, method
+):
+    valid = identity if method == "map" else IdentityTransform()
+
+    transformed = getattr(zero_weight_undeclared_score_profile, method)(
+        valid, 0.5, group_ballots=False, rng=0
+    )
+
+    matrix = transformed._matrix
+    zero_weight_rows = matrix.scores[matrix.voter_weight_data.weights == 0]
+    assert "Z" in matrix.score_columns
+    assert transformed.candidates == ("A", "B", "C")
+    assert zero_weight_rows[:, matrix.score_columns.index("Z")].tolist() == [2.0]
+
+
+def test_probability_errors_are_identical_across_map_and_transform(rank_profile, score_profile):
+    calls = [
+        lambda probability: rank_profile.map(identity, probability),
+        lambda probability: rank_profile.transform(IdentityTransform(), probability),
+        lambda probability: score_profile.map(identity, probability),
+        lambda probability: score_profile.transform(IdentityTransform(), probability),
+    ]
+
+    for probability in ("0.5", 1.5, lambda row: 2.0):
+        messages = set()
+        for call in calls:
+            with pytest.raises((TypeError, ValueError)) as error:
+                call(probability)
+            messages.add(str(error.value))
+        assert len(messages) == 1

@@ -19,7 +19,7 @@ from votekit.types import Candidate
 from votekit.utils import _validate_candidate_names
 
 
-@dataclass
+@dataclass(frozen=True)
 class RelabelCandidates:
     """
     ProfileTransform class to relabel candidates on every ballot by a mapping.
@@ -36,8 +36,9 @@ class RelabelCandidates:
 
     The mapping is copied when the transform is constructed, and its keys and values are
     normalized by stripping surrounding whitespace, so ``{" A ": " D "}`` works like
-    ``{"A": "D"}``. Relabeled candidate sets that are not already in the matrix are appended to its
-    cand_sets.
+    ``{"A": "D"}``. Keys that are the same after stripping whitespace collapse into one entry, and
+    the later entry's value is used. A key that normalizes to its own value, such as
+    ``{" A ": "A"}``, leaves the ballots unchanged.
 
     Attributes:
         mapping (Mapping[Candidate, Candidate]): Candidate relabeling dictionary.
@@ -70,7 +71,7 @@ class RelabelCandidates:
                 "RelabelCandidates cannot map a candidate to '~', which marks unranked positions."
             )
         _validate_candidate_names(normalized_mapping.values(), "RelabelCandidates mapping values")
-        self.mapping = normalized_mapping
+        object.__setattr__(self, "mapping", normalized_mapping)
 
     def transform_matrix(self, matrix: RankMatrix, rng: np.random.Generator) -> RankMatrix:
         undeclared_cands = set(self.mapping) - set(matrix.candidates)

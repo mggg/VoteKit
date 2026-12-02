@@ -21,7 +21,7 @@ from votekit._df_schema import (
 )
 from votekit.ballot import Ballot, RankBallot
 from votekit.constants import EMPTY_CANDIDATE_SET, EMPTY_VOTER_SET, END_OF_RANKING_SET
-from votekit.exceptions import ProfileError
+from votekit.exceptions import ProfileError, TransformContractError
 from votekit.pref_profile.csv_utils import (
     _parse_ballot_from_rank_csv,
     _parse_profile_data_from_rank_csv,
@@ -40,7 +40,6 @@ from votekit.pref_profile.profile_transform.protocol import (
     RankRowTransformFn,
 )
 from votekit.pref_profile.profile_transform.transform import (
-    _apply_profile_transform,
     _build_rank_matrix,
     _validate_profile_transform,
     _validate_ranking,
@@ -625,8 +624,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         Returned rankings only need to form a valid profile. ``max_ranking_length`` will be the
         length of the longest ranking within the profile after transformation, accounting for ties.
-        Candidate(s) added by ``row_transform_fn`` are appended to the profile's candidates.
-        Candidates are only ever appended, never removed.
+        Candidate(s) added by ``row_transform_fn`` are appended to the profile's candidates, and
+        must be valid candidate names with no surrounding whitespace. Candidates are only ever
+        appended, never removed.
 
         Args:
             row_transform_fn (RankRowTransformFn): Function applied on each ranking of the profile.
@@ -651,6 +651,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             ValueError: The result adds a candidate name that is not valid, such as "~", a name
                 containing ":", or a negative integer.
             TypeError: The result adds a candidate that is a boolean, or not a string or integer.
+            ValueError: The result adds a candidate name with surrounding whitespace.
             ValueError: Voters are sampled, or ``apply_by_ballot_type`` is False, and the profile
                 has non-integral weights.
             ProfileError: Voters are sampled, or ``apply_by_ballot_type`` is False, and a row's
@@ -701,13 +702,13 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
                 ):
                     raise ValueError(
                         "per_voter_probability must return a real number that lies in [0,1] for"
-                        " every ranking. Check your per_voter_probability callable."
+                        " every ballot. Check your per_voter_probability callable."
                     )
                 weight_selected = rng.binomial(int_weights, probability_array)
             except (TypeError, ValueError) as error:
                 raise type(error)(
                     "per_voter_probability must return a real number that lies in [0,1] for every"
-                    " ranking. Check your per_voter_probability callable."
+                    " ballot. Check your per_voter_probability callable."
                 ) from error
             selected_matrix, unselected_matrix = self._matrix._apply_bin_mask(
                 weight_selected, rng_func=rng
@@ -741,6 +742,12 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         new_cands = [cand for cand in result_matrix.candidates if cand not in existing_cands]
         if new_cands:
             _validate_candidate_names(new_cands, "the candidates added by row_transform_fn")
+            for cand in new_cands:
+                if _normalize_candidate_name(cand) != cand:
+                    raise ValueError(
+                        f"The candidate {cand!r} added by row_transform_fn has surrounding"
+                        " whitespace. Strip candidate names before adding them."
+                    )
 
         if group_ballots:
             result_matrix = result_matrix.group_ballots()
@@ -773,12 +780,13 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         the row's voter set, whose size must equal the row's weight.
 
         The returned matrix only needs to be a valid RankMatrix, and any candidate it adds must have
-        a valid candidate name. If its ``max_candidates_ranked()`` is greater than its number of
-        ranking positions, the matrix is extended with unranked positions to fit. When no rows are
-        left unselected (probability 1, or every voter selected and no zero-weight rows), the
-        returned matrix becomes the profile, including its candidates and weight kind. Otherwise it
-        is stacked under the unselected rows: the profile's candidates are kept, the transform's new
-        candidates are appended, and its weights must convert to the profile's weight kind.
+        a valid candidate name with no surrounding whitespace. If its ``max_candidates_ranked()`` is
+        greater than its number of ranking positions, the matrix is padded with unranked positions
+        to fit. When no rows are left unselected (probability 1, or every voter selected and no
+        zero-weight rows), the returned matrix becomes the profile, including its candidates and
+        weight kind. Otherwise it is stacked under the unselected rows, and the profile's candidates
+        are kept, the transform's new candidates are appended, and its weights must convert to the
+        profile's weight kind.
 
         Args:
             profile_transform (ProfileTransform[RankMatrix]): Transform applied to the matrix of
@@ -805,6 +813,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             ValueError: The result adds a candidate name that is not valid, such as "~", a name
                 containing ":", or a negative integer.
             TypeError: The result adds a candidate that is a bool, or not a string or integer.
+            ValueError: The result adds a candidate name with surrounding whitespace.
             ValueError: Voters are sampled and the profile has non-integral weights.
             ProfileError: Voters are sampled and a row's non-empty voter set does not match its
                 weight.
@@ -820,13 +829,12 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
                 per_voter_probability, Real
             ):
                 raise TypeError(
-                    "per_voter_probability must be a real number, not a bool, received"
+                    "per_voter_probability must be a real number, received"
                     f" {type(per_voter_probability)}."
                 )
             if not 0 <= float(per_voter_probability) <= 1:
                 raise ValueError(
-                    "per_voter_probability must lie in [0, 1] and not be NaN, received"
-                    f" {per_voter_probability}."
+                    f"per_voter_probability must lie in [0, 1], received {per_voter_probability}."
                 )
 
         if len(self._matrix) == 0 or per_voter_probability == 0:
@@ -853,19 +861,23 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
                 ):
                     raise ValueError(
                         "per_voter_probability must return a real number that lies in [0,1] for"
-                        " every ranking. Check your per_voter_probability callable."
+                        " every ballot. Check your per_voter_probability callable."
                     )
                 weight_selected = rng.binomial(int_weights, probability_array)
             except (TypeError, ValueError) as error:
                 raise type(error)(
                     "per_voter_probability must return a real number that lies in [0,1] for every"
-                    " ranking. Check your per_voter_probability callable."
+                    " ballot. Check your per_voter_probability callable."
                 ) from error
             selected_matrix, unselected_matrix = self._matrix._apply_bin_mask(
                 weight_selected, rng_func=rng
             )
 
-        transformed_matrix = _apply_profile_transform(profile_transform, selected_matrix, rng)
+        transformed_matrix = profile_transform.transform_matrix(selected_matrix, rng)
+        if not isinstance(transformed_matrix, RankMatrix):
+            raise TransformContractError(
+                f"profile_transform must return a RankMatrix, got {type(transformed_matrix)}."
+            )
         # RankMatrix constructor has validated the matrix except for max_candidates_ranked
         if transformed_matrix.has_ties().any():
             max_candidates_ranked = transformed_matrix.max_candidates_ranked()
@@ -892,6 +904,12 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         new_cands = [cand for cand in result_matrix.candidates if cand not in existing_cands]
         if new_cands:
             _validate_candidate_names(new_cands, "the candidates added by profile_transform")
+            for cand in new_cands:
+                if _normalize_candidate_name(cand) != cand:
+                    raise ValueError(
+                        f"The candidate {cand!r} added by profile_transform has surrounding"
+                        " whitespace. Strip candidate names before adding them."
+                    )
 
         if group_ballots:
             result_matrix = result_matrix.group_ballots()

@@ -19,13 +19,16 @@ from votekit._df_schema import (
 )
 from votekit.ballot import Ballot, ScoreBallot
 from votekit.constants import EMPTY_VOTER_SET
-from votekit.exceptions import ProfileError
+from votekit.exceptions import ProfileError, TransformContractError
 from votekit.pref_profile.csv_utils import (
     _parse_ballot_from_score_csv,
     _parse_profile_data_from_score_csv,
     _validate_score_csv_format,
 )
-from votekit.pref_profile.pref_profile._candidate_names import _normalize_unique_candidates
+from votekit.pref_profile.pref_profile._candidate_names import (
+    _normalize_candidate_name,
+    _normalize_unique_candidates,
+)
 from votekit.pref_profile.pref_profile.preference_profile import PreferenceProfile
 from votekit.pref_profile.profile_matrix import ScoreMatrix
 from votekit.pref_profile.profile_matrix.score_matrix import _concatenate_score_matrices
@@ -35,7 +38,6 @@ from votekit.pref_profile.profile_transform.protocol import (
     ScoresRow,
 )
 from votekit.pref_profile.profile_transform.transform import (
-    _apply_profile_transform,
     _build_score_matrix,
     _validate_profile_transform,
     _validate_row_transform_fn,
@@ -566,9 +568,6 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 function returns a value NumPy cannot convert to a float.
             ValueError: A scalar probability lies outside [0, 1], or a probability function returns
                 a value outside [0, 1], or not one value per ballot.
-            ValueError: The result adds a candidate name that is not valid, such as "~", a name
-                containing ":", or a negative integer.
-            TypeError: The result adds a candidate that is a boolean, or not a string or integer.
             ValueError: Voters are sampled, or ``apply_by_ballot_type`` is False, and the profile
                 has non-integral weights.
             ProfileError: Voters are sampled, or ``apply_by_ballot_type`` is False, and a row's
@@ -650,12 +649,6 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         else:
             result_matrix = transformed_matrix
 
-        # a valid profile needs valid candidate names, so names added by the transform are checked
-        existing_cands = set(self.candidates)
-        new_cands = [cand for cand in result_matrix.candidates if cand not in existing_cands]
-        if new_cands:
-            _validate_candidate_names(new_cands, "the candidates added by row_transform_fn")
-
         if group_ballots:
             result_matrix = result_matrix.group_ballots()
         return ScoreProfile._from_matrix(result_matrix)
@@ -684,10 +677,11 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         the row's voter set, whose size must equal the row's weight.
 
         The returned matrix only needs to be a valid ScoreMatrix, and any candidate it adds must
-        have a valid candidate name. When no rows are left unselected (probability 1, or every voter
-        selected and no zero-weight rows), the returned matrix becomes the profile. Otherwise it is
-        stacked under the unselected rows where new candidates added by the profile_transform are
-        appended, and its weights must convert to the profile's weight kind.
+        have a valid candidate name with no surrounding whitespace. When no rows are left
+        unselected (probability 1, or every voter selected and no zero-weight rows), the returned
+        matrix becomes the profile. Otherwise it is stacked under the unselected rows where new
+        candidates added by the profile_transform are appended, and its weights must convert to the
+        profile's weight kind.
 
         Args:
             profile_transform (ProfileTransform[ScoreMatrix]): Transform applied to the matrix of
@@ -714,6 +708,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             ValueError: The result adds a candidate name that is not valid, such as "~", a name
                 containing ":", or a negative integer.
             TypeError: The result adds a candidate that is a bool, or not a string or integer.
+            ValueError: The result adds a candidate name with surrounding whitespace.
             ValueError: Voters are sampled and the profile has non-integral weights.
             ProfileError: Voters are sampled and a row's non-empty voter set does not match its
                 weight.
@@ -729,13 +724,12 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 per_voter_probability, Real
             ):
                 raise TypeError(
-                    "per_voter_probability must be a real number, not a bool, received"
+                    "per_voter_probability must be a real number, received"
                     f" {type(per_voter_probability)}."
                 )
             if not 0 <= float(per_voter_probability) <= 1:
                 raise ValueError(
-                    "per_voter_probability must lie in [0, 1] and not be NaN, received"
-                    f" {per_voter_probability}."
+                    f"per_voter_probability must lie in [0, 1], received {per_voter_probability}."
                 )
 
         if len(self._matrix) == 0 or per_voter_probability == 0:
@@ -774,8 +768,11 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 weight_selected, rng_func=rng
             )
 
-        # the ScoreMatrix constructor has validated the returned matrix
-        transformed_matrix = _apply_profile_transform(profile_transform, selected_matrix, rng)
+        transformed_matrix = profile_transform.transform_matrix(selected_matrix, rng)
+        if not isinstance(transformed_matrix, ScoreMatrix):
+            raise TransformContractError(
+                f"profile_transform must return a ScoreMatrix, got {type(transformed_matrix)}."
+            )
 
         if unselected_matrix is not None and len(unselected_matrix):
             # the stacked matrix holds the candidates of both parts
@@ -789,11 +786,17 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         else:
             result_matrix = transformed_matrix
 
-        # a valid profile needs valid candidate names, so the names the result adds are checked
+        # a valid profile needs valid candidate names, so the names the transform adds are checked
         existing_cands = set(self.candidates)
         new_cands = [cand for cand in result_matrix.candidates if cand not in existing_cands]
         if new_cands:
             _validate_candidate_names(new_cands, "the candidates added by profile_transform")
+            for cand in new_cands:
+                if _normalize_candidate_name(cand) != cand:
+                    raise ValueError(
+                        f"The candidate {cand!r} added by profile_transform has surrounding"
+                        " whitespace. Strip candidate names before adding them."
+                    )
 
         if group_ballots:
             result_matrix = result_matrix.group_ballots()

@@ -13,7 +13,6 @@ from votekit.constants import END_OF_RANKING_SET
 from votekit.exceptions import TransformContractError
 from votekit.pref_profile.profile_matrix import RankMatrix, ScoreMatrix
 from votekit.pref_profile.profile_transform.protocol import (
-    MatrixT,
     ProfileTransform,
 )
 from votekit.utils import sort_candidates_pseudo_lexicographically
@@ -253,9 +252,6 @@ def _build_score_matrix(scores_rows: list[NDArray], matrix: ScoreMatrix) -> Scor
     )
 
 
-# transform: applying a ProfileTransform to the selected rows
-
-
 def _validate_profile_transform(profile_transform: Any) -> None:
     """
     Checks that ``profile_transform`` is a ProfileTransform instance.
@@ -277,31 +273,3 @@ def _validate_profile_transform(profile_transform: Any) -> None:
             f" method, received {profile_transform}. To apply a function to one ballot at a"
             " time, use map."
         )
-
-
-def _apply_profile_transform(
-    profile_transform: ProfileTransform[MatrixT],
-    selected_matrix: MatrixT,
-    rng: np.random.Generator,
-) -> MatrixT:
-    """
-    Applies a ProfileTransform to the matrix of selected voters.
-
-    Args:
-        profile_transform (ProfileTransform): Transform to apply to matrix.
-        selected_matrix (RankMatrix | ScoreMatrix): Matrix of the selected rows, each weighted by
-            its number of selected voters.
-        rng (np.random.Generator): Generator passed to the transform.
-
-    Returns:
-        RankMatrix | ScoreMatrix: Perturbed voters.
-
-    Raises:
-        TransformContractError: The transform does not return a matrix of the same type.
-    """
-    result = profile_transform.transform_matrix(selected_matrix, rng)
-    if not isinstance(result, type(selected_matrix)):
-        raise TransformContractError(
-            f"profile_transform must return a {type(selected_matrix).__name__}, got {type(result)}."
-        )
-    return result

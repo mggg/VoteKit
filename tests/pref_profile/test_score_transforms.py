@@ -7,15 +7,6 @@ from votekit.pref_profile import ScoreProfile
 from votekit.pref_profile.profile_transform import JitterScores
 
 
-def score_weights(profile: ScoreProfile) -> dict[tuple[float | None, ...], float]:
-    """Total weight of each (A, B) score pair, with unscored (NaN) shown as None."""
-    weights: dict[tuple[float | None, ...], float] = {}
-    for _, row in profile.to_df().iterrows():
-        scores = tuple(None if np.isnan(row[c]) else float(row[c]) for c in ("A", "B"))
-        weights[scores] = weights.get(scores, 0.0) + float(row["Weight"])
-    return weights
-
-
 def test_jitter_moves_exactly_one_score_by_one_step():
     profile = ScoreProfile(
         ballots=[ScoreBallot(scores={"A": 2, "B": 1}, weight=200)], candidates=["A", "B"]
@@ -23,7 +14,10 @@ def test_jitter_moves_exactly_one_score_by_one_step():
 
     transformed = profile.transform(JitterScores(), rng=0)
 
-    assert set(score_weights(transformed)) == {(3.0, 1.0), (1.0, 1.0), (2.0, 2.0), (2.0, 0.0)}
+    scores = [ballot.scores for ballot in transformed.ballots]
+    expected = [{"A": 3, "B": 1}, {"A": 1, "B": 1}, {"A": 2, "B": 2}, {"A": 2, "B": 0}]
+    assert len(scores) == len(expected)
+    assert all(score in scores for score in expected)
 
 
 def test_jitter_draws_each_move_with_equal_probability():
@@ -33,9 +27,9 @@ def test_jitter_draws_each_move_with_equal_probability():
 
     transformed = profile.transform(JitterScores(), rng=0)
 
-    weights = score_weights(transformed)
-    for scores in [(3.0, 1.0), (1.0, 1.0), (2.0, 2.0), (2.0, 0.0)]:
-        assert weights[scores] / 1200 == pytest.approx(1 / 4, abs=0.05)
+    assert len(transformed.ballots) == 4
+    for ballot in transformed.ballots:
+        assert ballot.weight / 1200 == pytest.approx(1 / 4, abs=0.05)
 
 
 def test_jitter_keeps_an_unscored_candidate_unscored_and_stops_at_zero():
@@ -46,7 +40,10 @@ def test_jitter_keeps_an_unscored_candidate_unscored_and_stops_at_zero():
 
     transformed = profile.transform(JitterScores(), rng=0)
 
-    assert set(score_weights(transformed)) == {(None, 0.0), (None, 1.0)}
+    scores = [ballot.scores for ballot in transformed.ballots]
+    expected = [{"B": 0}, {"B": 1}]
+    assert len(scores) == len(expected)
+    assert all(score in scores for score in expected)
 
 
 def test_jitter_stops_at_max_score():
@@ -56,7 +53,10 @@ def test_jitter_stops_at_max_score():
 
     transformed = profile.transform(JitterScores(max_score=3.0), rng=0)
 
-    assert set(score_weights(transformed)) == {(3.0, 3.0), (2.0, 3.0), (3.0, 2.0)}
+    scores = [ballot.scores for ballot in transformed.ballots]
+    expected = [{"A": 3, "B": 3}, {"A": 2, "B": 3}, {"A": 3, "B": 2}]
+    assert len(scores) == len(expected)
+    assert all(score in scores for score in expected)
 
 
 def test_jitter_never_changes_an_undeclared_column():
@@ -109,13 +109,13 @@ def test_jitter_is_reproducible_and_a_shared_generator_continues_its_stream():
         ballots=[ScoreBallot(scores={"A": 2, "B": 1}, weight=50)], candidates=["A", "B"]
     )
 
-    first = score_weights(profile.transform(JitterScores(), rng=1))
-    again = score_weights(profile.transform(JitterScores(), rng=1))
+    first = set(profile.transform(JitterScores(), rng=1).ballots)
+    again = set(profile.transform(JitterScores(), rng=1).ballots)
     assert first == again
 
     generator = np.random.default_rng(1)
-    first_draw = score_weights(profile.transform(JitterScores(), rng=generator))
-    next_draw = score_weights(profile.transform(JitterScores(), rng=generator))
+    first_draw = set(profile.transform(JitterScores(), rng=generator).ballots)
+    next_draw = set(profile.transform(JitterScores(), rng=generator).ballots)
     assert first_draw == first
     assert next_draw != first_draw
 
