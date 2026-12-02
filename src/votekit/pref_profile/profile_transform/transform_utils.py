@@ -1,10 +1,3 @@
-"""
-Helpers shared by the transform protocol, the transforms, ``map``, and ``transform``.
-
-This module imports only ``protocol`` from the rest of the package, so every other module can
-import it.
-"""
-
 import numpy as np
 from numpy.typing import NDArray
 

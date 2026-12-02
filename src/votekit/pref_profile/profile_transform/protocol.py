@@ -35,10 +35,16 @@ class ProfileTransform(Protocol[MatrixT]):
     row's weight is its number of selected voters, in the profile's weight kind, and rows are
     grouped as in the profile rather than split per voter.
 
-    It must return a valid matrix of the same kind. Nothing else is checked: the result may
-    change the total weight, the weights, the voter sets, or the ranking or score columns. A
-    candidate in the result's ``candidates`` that the profile lacks is added to the profile's
-    candidates. A random transform draws from the generator it receives, so one ``rng`` passed to
+    It must return a valid matrix of the same kind, and any candidate it adds to the profile's
+    candidates must have a valid candidate name. Names are not normalized. A ranking matrix with a
+    tie of more candidates than it has ranking positions is padded to fit. The result may change the
+    weights, the voter sets, or the ranking or score columns.
+
+    When no rows are left unselected (probability 1, or every voter selected and no zero-weight
+    rows), the returned matrix becomes the profile, including its candidates and weight kind.
+    Otherwise it is stacked under the unselected rows: the profile's candidates are kept, the
+    transform's new candidates are appended, and its weights must convert to the profile's weight
+    kind. A random transform draws from the generator it receives, so one ``rng`` passed to
     ``transform()`` reproduces both the voter selection and the transform. A transform that
     should treat each unit of weight as an independent voter must split or bin the rows itself.
 

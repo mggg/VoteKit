@@ -41,11 +41,6 @@ class ScoreMatrix:
         candidates (tuple[Candidate, ...]): Profile candidate universe, which may include
             candidates without score columns. An undeclared column may contain nonzero,
             non-NaN scores only on zero-weight ballots.
-
-    Attributes:
-        is_grouped (bool): Whether every row holds distinct scores, as after
-            ``group_ballots()``. Set only by ``group_ballots()`` and kept by row selections, so
-            False means the rows may or may not be distinct. ``dataclasses.replace`` resets it.
     """
 
     voter_weight_data: ProfileVoterWeightData
@@ -53,7 +48,6 @@ class ScoreMatrix:
     score_columns: tuple[Candidate, ...]
     candidates: tuple[Candidate, ...]
     _declared_score_columns: tuple[tuple[Candidate, int], ...] = field(init=False, repr=False)
-    is_grouped: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         """
@@ -330,28 +324,21 @@ class ScoreMatrix:
         """
         Combine equal score rows in first-appearance order without dataframe conversion.
 
-        A matrix that ``is_grouped`` is returned as is.
-
         Returns:
-            ScoreMatrix: Grouped matrix with owned, read-only arrays and ``is_grouped`` set. An
-                empty result uses float64 weights. Immutable voter sets may be shared.
+            ScoreMatrix: Grouped matrix with owned, read-only arrays. An empty result uses
+                float64 weights. Immutable voter sets may be shared.
 
         Raises:
             ProfileError: A grouped floating-point weight overflows to a nonfinite value.
         """
-        if self.is_grouped:
-            return self
-
         first_rows_idx, group_ids = self._group_score_rows()
         grouped_data = self.voter_weight_data.group_rows(first_rows_idx, group_ids)
-        grouped_matrix = ScoreMatrix(
+        return ScoreMatrix(
             voter_weight_data=grouped_data,
             scores=self.scores[first_rows_idx],
             score_columns=self.score_columns,
             candidates=self.candidates,
         )
-        object.__setattr__(grouped_matrix, "is_grouped", True)
-        return grouped_matrix
 
     def apply_mask(self, mask: NDArray[np.bool_]) -> ScoreMatrix:
         """
@@ -395,8 +382,7 @@ class ScoreMatrix:
         The selected matrix has a row for each row with a positive weight in the bin_mask. The
         unselected matrix has a row for each row with weight leftover and keeps rows of weight 0.
         Each row repeats its source row's scores and keeps its source index label. A selection of
-        validated rows remains valid, so construction is bypassed, and a selection of a grouped
-        matrix stays grouped.
+        validated rows remains valid, so construction is bypassed.
 
         Args:
             bin_mask (NDArray[np.intp]): Non-negative integer weight to mask out of each row, capped
@@ -404,8 +390,7 @@ class ScoreMatrix:
             split_voters (bool, optional): Whether to split a row's voters between the parts, one
                 voter per unit of weight, rather than share them. Defaults to True.
             rng_func (np.random.Generator | None, optional): Generator for choosing the selected
-                voters.
-                Defaults to None, which selects the first voters in sorted order.
+                voters. Defaults to None, which selects the first voters in sorted order.
 
         Returns:
             tuple[ScoreMatrix, ScoreMatrix]: The selected rows and the unselected rows.
@@ -437,17 +422,16 @@ class ScoreMatrix:
 
     def _split_into_unit_weight_rows(self) -> ScoreMatrix:
         """
-        Split each row into one row per voter, that is, per unit of weight.
+        Split each row into one row per voter. There is one voter per unit of weight.
 
         Each voter's row repeats its source row's scores and has weight 1. A row with a
         non-empty voter set gives each of its rows one voter, in sorted order; a row without voters
         gives its rows an empty voter set. A row of weight 0 has no voters, so it is kept as one
-        row of weight 0. Labels are reset. Repeating validated rows keeps them valid, so
-        construction is bypassed. The repeated rows are not distinct, so the result is not
-        ``is_grouped``. A matrix whose weights are all 0 or 1 is returned as is.
+        row of weight 0. Labels are reset to None. Already validated rows are repeated, so
+        construction is bypassed. A matrix whose weights are all 0 or 1 is returned as is.
 
         The weights must be integral, and a non-empty voter set must have one voter per unit of
-        weight, as ``_validate_one_voter_per_unit_weight`` checks.
+        weight.
 
         Returns:
             ScoreMatrix: Matrix with one row of weight 1 per voter, and one row of weight 0 per
@@ -462,7 +446,6 @@ class ScoreMatrix:
         split_matrix = shallow_copy(self)
         object.__setattr__(split_matrix, "voter_weight_data", split_data)
         object.__setattr__(split_matrix, "scores", split_scores)
-        object.__setattr__(split_matrix, "is_grouped", False)
         return split_matrix
 
     def where(self, scores: NDArray) -> NDArray[np.intp]:
@@ -492,34 +475,51 @@ class ScoreMatrix:
 
 
 def _concatenate_score_matrices(
-    matrices: Sequence[ScoreMatrix], candidates: tuple[Candidate, ...]
+    matrices: Sequence[ScoreMatrix],
+    candidates: tuple[Candidate, ...],
+    *,
+    keep_undeclared_columns: bool = False,
 ) -> ScoreMatrix:
     """
     Concatenate score rows, aligning columns to the combined candidate universe.
 
+    By default the output columns are ``candidates``, and columns outside a source's declared
+    candidate universe are excluded from that source's rows. With ``keep_undeclared_columns``, the
+    output columns are the union of the sources' score columns, in order of first appearance, so
+    undeclared columns are kept, with NaN (unscored) where a matrix lacks a column.
+
     Args:
         matrices (Sequence[ScoreMatrix]): Nonempty sequence of matrices in source row order.
-        candidates (tuple[Candidate, ...]): Output column order and candidate universe.
+        candidates (tuple[Candidate, ...]): Output column order and candidate universe unless
+            ``keep_undeclared_columns`` is True.
+        keep_undeclared_columns (bool, optional): Whether to keep every source's score columns,
+            undeclared ones included, rather than align the columns to ``candidates``. Defaults
+            to False.
 
     Returns:
-        ScoreMatrix: Owned combined arrays with reset labels. Columns outside a source's
-            declared candidate universe are excluded from that source's rows.
+        ScoreMatrix: Owned combined arrays with reset labels.
     """
     data = _concatenate_voter_weight_data([matrix.voter_weight_data for matrix in matrices])
-    scores = np.full((len(data), len(candidates)), np.nan)
-    candidate_columns = {candidate: column for column, candidate in enumerate(candidates)}
+    if keep_undeclared_columns:
+        score_columns = tuple(
+            dict.fromkeys(cand for matrix in matrices for cand in matrix.score_columns)
+        )
+    else:
+        score_columns = candidates
+    scores = np.full((len(data), len(score_columns)), np.nan)
+    candidate_columns = {candidate: column for column, candidate in enumerate(score_columns)}
 
     offset = 0
     for matrix in matrices:
         end = offset + len(matrix)
         for column, candidate in enumerate(matrix.score_columns):
-            if candidate in matrix.candidates:
+            if keep_undeclared_columns or candidate in matrix.candidates:
                 scores[offset:end, candidate_columns[candidate]] = matrix.scores[:, column]
         offset = end
 
     return ScoreMatrix(
         voter_weight_data=data,
         scores=scores,
-        score_columns=candidates,
+        score_columns=score_columns,
         candidates=candidates,
     )

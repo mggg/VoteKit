@@ -357,3 +357,59 @@ def test_adjacent_swap_gives_each_voter_their_ballot_or_one_adjacent_swap():
             and changed[1] == changed[0] + 1
             and before[changed[0]] == ballot[changed[1]]
         )
+
+
+def test_relabel_candidates_onto_an_existing_candidate_merges_the_rows_when_grouped():
+    profile = RankProfile(
+        ballots=[
+            RankBallot(ranking=[{"A"}, {"C"}], weight=2),
+            RankBallot(ranking=[{"B"}, {"C"}], weight=3),
+        ]
+    ).group_ballots()
+
+    transformed = profile.transform(RelabelCandidates({"A": "B"}), group_ballots=True)
+
+    assert len(transformed.to_df()) == 1
+    assert ranking_weights(transformed) == {ranking("B", "C"): 5.0}
+
+
+def test_relabel_candidates_strips_whitespace_from_the_mapping():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])], candidates=["A", "B"])
+
+    stripped = profile.transform(RelabelCandidates({" A ": " D "}))
+    plain = profile.transform(RelabelCandidates({"A": "D"}))
+
+    assert ranking_weights(stripped) == ranking_weights(plain) == {ranking("D", "B"): 1.0}
+    assert stripped.candidates == plain.candidates == ("A", "B", "D")
+
+
+def test_relabel_candidates_rejects_mapping_to_the_padding_symbol_at_construction():
+    with pytest.raises(ValueError, match="cannot map a candidate to '~'"):
+        RelabelCandidates({"A": "~"})
+
+
+def test_relabel_candidates_copies_the_mapping_it_is_given():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])], candidates=["A", "B"])
+    mapping: dict[Candidate, Candidate] = {"A": "D"}
+    relabel = RelabelCandidates(mapping)
+
+    mapping["A"] = "E"
+    mapping["B"] = "F"
+
+    assert ranking_weights(profile.transform(relabel)) == {ranking("D", "B"): 1.0}
+
+
+def test_swap_candidates_with_the_same_undeclared_candidate_twice_raises():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+
+    with pytest.raises(ValueError, match=r"\{'Z'\} not in the profile's candidates"):
+        profile.transform(SwapCandidates("Z", "Z"))
+
+
+def test_swap_candidates_reports_an_undeclared_candidate_before_a_repeated_one():
+    profile = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}, {"B"}, {"A"}])], candidates=["A", "B"]
+    )
+
+    with pytest.raises(ValueError, match=r"\{'Z'\} not in the profile's candidates"):
+        profile.transform(SwapCandidates("Z", "A"))

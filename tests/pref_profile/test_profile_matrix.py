@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from fractions import Fraction
 from typing import cast
 
@@ -1158,35 +1157,6 @@ def score_matrix() -> ScoreMatrix:
         ballots=[ScoreBallot(scores={"A": 1}), ScoreBallot(scores={"A": 1, "B": 0})],
         candidates=["A", "B"],
     )._matrix
-
-
-@pytest.mark.parametrize("matrix_fixture", ["rank_matrix", "score_matrix"])
-def test_group_ballots_flags_the_matrix_as_grouped_and_returns_it_when_regrouped(
-    matrix_fixture, request
-):
-    matrix = request.getfixturevalue(matrix_fixture)
-    grouped = matrix.group_ballots()
-
-    assert not matrix.is_grouped
-    assert grouped.is_grouped
-    assert grouped.group_ballots() is grouped
-
-
-@pytest.mark.parametrize("matrix_fixture", ["rank_matrix", "score_matrix"])
-def test_row_selections_of_a_grouped_matrix_stay_grouped(matrix_fixture, request):
-    grouped = request.getfixturevalue(matrix_fixture).group_ballots()
-
-    selected, unselected = grouped._apply_bin_mask(np.ones(len(grouped), dtype=np.intp))
-
-    assert selected.is_grouped and unselected.is_grouped
-    assert grouped.apply_mask(np.ones(len(grouped), dtype=bool)).is_grouped
-
-
-def test_dataclass_replace_resets_the_grouped_flag(rank_matrix):
-    grouped = rank_matrix.group_ballots()
-
-    # replace may change the rows, so the result is not assumed to be grouped
-    assert not replace(grouped, rankings=grouped.rankings).is_grouped
 
 
 def test_bin_mask_returns_the_selected_and_unselected_rows(rank_matrix):

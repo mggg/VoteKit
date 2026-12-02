@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Sequence
 from copy import copy as shallow_copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Self
 
 import numpy as np
@@ -52,10 +52,6 @@ class RankMatrix:
         candidates (tuple[Candidate, ...]): Profile candidate universe, including declared
             candidates no ballot ranks. Candidates occurring only on zero-weight ballots or in
             unused table entries may be absent from this tuple.
-
-    Attributes:
-        is_grouped (bool): Whether every row holds a distinct ranking. Set by ``group_ballots()``,
-            so False means the rows may or may not be distinct. #TODO: check in from_df, from_array?
     """
 
     voter_weight_data: ProfileVoterWeightData
@@ -63,7 +59,6 @@ class RankMatrix:
     cand_sets: tuple[frozenset[Candidate], ...]
     ranking_columns: tuple[str, ...]
     candidates: tuple[Candidate, ...]
-    is_grouped: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         """
@@ -600,31 +595,23 @@ class RankMatrix:
         """
         Combine equal rankings in first-appearance order without dataframe conversion.
 
-        A matrix that ``is_grouped`` is returned as is.
-
         Returns:
-            RankMatrix: Grouped matrix with owned, read-only arrays and ``is_grouped`` set. An
-                empty result uses float64 weights. Immutable candidate and voter sets may be
-                shared.
+            RankMatrix: Grouped matrix with owned, read-only arrays. An empty result uses float64
+                weights. Immutable candidate and voter sets may be shared.
 
         Raises:
             ProfileError: A grouped floating-point weight overflows to a nonfinite value.
         """
-        if self.is_grouped:
-            return self
-
         first_rows_idx, group_ids = _group_ranking_rows(self.rankings)
         grouped_data = self.voter_weight_data.group_rows(first_rows_idx, group_ids)
 
-        grouped_matrix = RankMatrix(
+        return RankMatrix(
             voter_weight_data=grouped_data,
             rankings=self.rankings[first_rows_idx],
             cand_sets=self.cand_sets,
             ranking_columns=self.ranking_columns,
             candidates=self.candidates,
         )
-        object.__setattr__(grouped_matrix, "is_grouped", True)
-        return grouped_matrix
 
     def apply_mask(self, mask: NDArray[np.bool_]) -> RankMatrix:
         """
@@ -669,8 +656,7 @@ class RankMatrix:
         The selected matrix has a row for each row with a positive weight in the bin_mask. The
         unselected matrix has a row for each row with weight leftover and keeps rows of weight 0.
         Each row repeats its source row's ranking and keeps its source index label. A selection of
-        validated rows remains valid, so construction is bypassed, and a selection of a grouped
-        matrix stays grouped.
+        validated rows remains valid, so construction is bypassed.
 
         Args:
             bin_mask (NDArray[np.intp]): Non-negative integer weight to mask out of each row, capped
@@ -678,8 +664,7 @@ class RankMatrix:
             split_voters (bool, optional): Whether to split a row's voters between the parts, one
                 voter per unit of weight, rather than share them. Defaults to True.
             rng_func (np.random.Generator | None, optional): Generator for choosing the selected
-                voters.
-                Defaults to None, which selects the first voters in sorted order.
+                voters. Defaults to None, which selects the first voters in sorted order.
 
         Returns:
             tuple[RankMatrix, RankMatrix]: The selected rows and the unselected rows.
@@ -711,17 +696,16 @@ class RankMatrix:
 
     def _split_into_unit_weight_rows(self) -> RankMatrix:
         """
-        Split each row into one row per voter, that is, per unit of weight.
+        Split each row into one row per voter. There is one voter per unit of weight.
 
         Each voter's row repeats its source row's ranking and has weight 1. A row with a
         non-empty voter set gives each of its rows one voter, in sorted order; a row without voters
         gives its rows an empty voter set. A row of weight 0 has no voters, so it is kept as one
-        row of weight 0. Labels are reset. Repeating validated rows keeps them valid, so
-        construction is bypassed. The repeated rows are not distinct, so the result is not
-        ``is_grouped``. A matrix whose weights are all 0 or 1 is returned as is.
+        row of weight 0. Labels are reset to None. Already validated rows are repeated, so
+        construction is bypassed. A matrix whose weights are all 0 or 1 is returned as is.
 
         The weights must be integral, and a non-empty voter set must have one voter per unit of
-        weight, as ``_validate_one_voter_per_unit_weight`` checks.
+        weight.
 
         Returns:
             RankMatrix: Matrix with one row of weight 1 per voter, and one row of weight 0 per
@@ -736,7 +720,6 @@ class RankMatrix:
         split_matrix = shallow_copy(self)
         object.__setattr__(split_matrix, "voter_weight_data", split_data)
         object.__setattr__(split_matrix, "rankings", split_rankings)
-        object.__setattr__(split_matrix, "is_grouped", False)
         return split_matrix
 
     def _pad_rankings(self, num_ranking_positions: int) -> RankMatrix:
@@ -744,8 +727,7 @@ class RankMatrix:
         Pad every ranking with unranked positions to ``num_ranking_positions``.
 
         Padding only appends ``END_OF_RANKING_ID`` positions, so the rankings stay valid and
-        construction is bypassed. Rows stay distinct, so ``is_grouped`` and labels are kept. A
-        matrix already ``num_ranking_positions`` wide is returned as is.
+        construction is bypassed. A matrix already ``num_ranking_positions`` wide is returned as is.
 
         Args:
             num_ranking_positions (int): Number of ranking positions to pad to, at least

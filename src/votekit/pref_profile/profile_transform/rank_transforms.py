@@ -8,6 +8,7 @@ from votekit.constants import (
     EMPTY_SET_ID,
     END_OF_RANKING_ID,
 )
+from votekit.pref_profile.pref_profile._candidate_names import _normalize_candidate_name
 from votekit.pref_profile.profile_matrix import RankMatrix
 from votekit.pref_profile.profile_matrix.shared_data import _concatenate_voter_weight_data
 from votekit.pref_profile.profile_transform.transform_utils import (
@@ -15,6 +16,7 @@ from votekit.pref_profile.profile_transform.transform_utils import (
     _validate_one_voter_per_unit_weight,
 )
 from votekit.types import Candidate
+from votekit.utils import _validate_candidate_names
 
 
 @dataclass
@@ -23,24 +25,52 @@ class RelabelCandidates:
     ProfileTransform class to relabel candidates on every ballot by a mapping.
 
     On every ballot, every occurrence of a candidate in ``mapping`` becomes the candidate it maps
-    to, including within ties, so ``{A, C}`` with ``{"A": "D"}`` becomes ``{D, C}``. Candidates map
-    to candidatess, so ``{"A": "B", "B": "C"}`` relabels A to B as B to C.
+    to, including within ties, so ``{A, C}`` with ``{"A": "D"}`` becomes ``{D, C}``. The mapping is
+    applied simultaneously from the original labels, so ``{"A": "B", "B": "C"}`` relabels A > B as
+    B > C. Candidates map to candidates, not to or from ties.
 
-    A candidate may map onto an existing candidate or new candidate. A new candidate is appended to
-    the matrix's candidates. Relabeled candidates stay in the matrix's candidates.
+    A candidate may map onto an existing candidate or a new candidate. Mapping onto an existing
+    candidate can create repeats, since a ballot that ranks both then ranks that candidate twice,
+    or collapse ties, since a tie holding both becomes the one candidate. A new candidate is
+    appended to the matrix's candidates. Relabeled candidates stay in the matrix's candidates.
 
-    Relabeled candidate sets that are not already in the matrix are appended to its cand_sets.
+    The mapping is copied when the transform is constructed, and its keys and values are
+    normalized by stripping surrounding whitespace, so ``{" A ": " D "}`` works like
+    ``{"A": "D"}``. Relabeled candidate sets that are not already in the matrix are appended to its
+    cand_sets.
 
     Attributes:
         mapping (Mapping[Candidate, Candidate]): Candidate relabeling dictionary.
 
     Raises:
-        ValueError: A key of ``mapping`` is not one of the profile's candidates.
-        ValueError: A value of ``mapping`` is "~", which marks unranked positions.
         TypeError: A value of ``mapping`` is not a string or a non-boolean integer.
+        ValueError: A value of ``mapping`` is "~", which marks unranked positions, or is not a
+            valid candidate name.
+        ValueError: A key of ``mapping`` is not one of the profile's candidates, when the
+            transform is applied.
     """
 
     mapping: Mapping[Candidate, Candidate]
+
+    def __post_init__(self) -> None:
+        mapping = dict(self.mapping)
+        for new_cand in mapping.values():
+            if not isinstance(new_cand, (str, int)) or isinstance(new_cand, bool):
+                raise TypeError(
+                    "RelabelCandidates must map to string or integer candidate names, received"
+                    f" {new_cand!r}."
+                )
+
+        normalized_mapping = {
+            _normalize_candidate_name(orig_cand): _normalize_candidate_name(new_cand)
+            for orig_cand, new_cand in mapping.items()
+        }
+        if "~" in normalized_mapping.values():
+            raise ValueError(
+                "RelabelCandidates cannot map a candidate to '~', which marks unranked positions."
+            )
+        _validate_candidate_names(normalized_mapping.values(), "RelabelCandidates mapping values")
+        self.mapping = normalized_mapping
 
     def transform_matrix(self, matrix: RankMatrix, rng: np.random.Generator) -> RankMatrix:
         undeclared_cands = set(self.mapping) - set(matrix.candidates)
@@ -49,17 +79,6 @@ class RelabelCandidates:
                 f"RelabelCandidates got candidates {undeclared_cands} not in the profile's"
                 f" candidates {matrix.candidates}. Add them to profile prior to transform."
             )
-        for new_cand in self.mapping.values():
-            if not isinstance(new_cand, (str, int)) or isinstance(new_cand, bool):
-                raise TypeError(
-                    "RelabelCandidates must map to string or integer candidate names, received"
-                    f" {new_cand!r}."
-                )
-            if new_cand == "~":
-                raise ValueError(
-                    "RelabelCandidates cannot map a candidate to '~', which marks unranked"
-                    " positions."
-                )
 
         relabel_cands = {
             orig_cand: new_cand
@@ -97,8 +116,6 @@ class RelabelCandidates:
         object.__setattr__(relabeled_matrix, "rankings", relabeled_rankings)
         object.__setattr__(relabeled_matrix, "cand_sets", tuple(cand_set_to_id))
         object.__setattr__(relabeled_matrix, "candidates", matrix.candidates + added_cands)
-        # relabeling onto an existing candidate can make two rankings equal
-        object.__setattr__(relabeled_matrix, "is_grouped", False)
         return relabeled_matrix
 
 
@@ -129,12 +146,21 @@ class SwapCandidates:
         swap = RelabelCandidates(
             {self.candidate_a: self.candidate_b, self.candidate_b: self.candidate_a}
         )
-        if self.candidate_a == self.candidate_b:
+        candidate_a = _normalize_candidate_name(self.candidate_a)
+        candidate_b = _normalize_candidate_name(self.candidate_b)
+
+        undeclared_cands = {candidate_a, candidate_b} - set(matrix.candidates)
+        if undeclared_cands:
+            raise ValueError(
+                f"SwapCandidates got candidates {undeclared_cands} not in the profile's"
+                f" candidates {matrix.candidates}. Add them to profile prior to transform."
+            )
+        if candidate_a == candidate_b:
             return matrix
 
         cand_sets = matrix.cand_sets
-        has_a = np.fromiter((self.candidate_a in s for s in cand_sets), bool, len(cand_sets))
-        has_b = np.fromiter((self.candidate_b in s for s in cand_sets), bool, len(cand_sets))
+        has_a = np.fromiter((candidate_a in s for s in cand_sets), bool, len(cand_sets))
+        has_b = np.fromiter((candidate_b in s for s in cand_sets), bool, len(cand_sets))
         slots = matrix.rankings - EMPTY_SET_ID
         repeated = (np.count_nonzero(has_a[slots], axis=1) > 1) | (
             np.count_nonzero(has_b[slots], axis=1) > 1
@@ -142,7 +168,7 @@ class SwapCandidates:
         if np.any(repeated):
             row_idx = int(np.flatnonzero(repeated)[0])
             raise ValueError(
-                f"Cannot swap {self.candidate_a} and {self.candidate_b}: the ballot"
+                f"Cannot swap {candidate_a} and {candidate_b}: the ballot"
                 f" {matrix.get_ranking(row_idx)} ranks one of them in more than one position."
                 " Use RelabelCandidates to relabel every occurrence."
             )

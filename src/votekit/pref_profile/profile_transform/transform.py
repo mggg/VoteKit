@@ -12,12 +12,10 @@ from votekit._df_schema import RANKING_COLUMN_PREFIX
 from votekit.constants import END_OF_RANKING_SET
 from votekit.exceptions import TransformContractError
 from votekit.pref_profile.profile_matrix import RankMatrix, ScoreMatrix
-from votekit.pref_profile.profile_matrix.shared_data import _concatenate_voter_weight_data
 from votekit.pref_profile.profile_transform.protocol import (
     MatrixT,
     ProfileTransform,
 )
-from votekit.types import Candidate
 from votekit.utils import sort_candidates_pseudo_lexicographically
 
 
@@ -146,12 +144,8 @@ def _build_rank_matrix(rankings: list[NDArray[np.object_]], matrix: RankMatrix) 
             cand_set_array[ranking_idx, : len(ranking)] = ranking
 
     cands_ranked = frozenset().union(*set(cand_set_array.ravel())) - END_OF_RANKING_SET
-    existing_cands = set(matrix.candidates)
-    added_cands = tuple(
-        cand
-        for cand in sort_candidates_pseudo_lexicographically(cands_ranked)
-        if cand not in existing_cands
-    )
+    new_cands = cands_ranked - set(matrix.candidates)
+    added_cands = tuple(sort_candidates_pseudo_lexicographically(new_cands))
 
     transformed_matrix = RankMatrix.from_array(
         cand_set_array,
@@ -311,46 +305,3 @@ def _apply_profile_transform(
             f"profile_transform must return a {type(selected_matrix).__name__}, got {type(result)}."
         )
     return result
-
-
-# Building the result from the transformed and unselected rows
-
-
-def _stack_score_matrices(
-    matrices: Sequence[ScoreMatrix], candidates: tuple[Candidate, ...]
-) -> ScoreMatrix:
-    """
-    Stacks the rows of score matrices, taking the union of their score columns.
-
-    Unlike ``_concatenate_score_matrices``, which aligns columns to the candidates, every score
-    column is kept, undeclared ones included, in order of first appearance, with NaN (unscored)
-    where a matrix lacks a column.
-
-    Args:
-        matrices (Sequence[ScoreMatrix]): Nonempty sequence of matrices in row order.
-        candidates (tuple[Candidate, ...]): Candidates of the result.
-
-    Returns:
-        ScoreMatrix: The rows of every matrix, in order, with reset labels.
-    """
-    score_columns = tuple(
-        dict.fromkeys(cand for matrix in matrices for cand in matrix.score_columns)
-    )
-    column_positions = {cand: column for column, cand in enumerate(score_columns)}
-
-    scores = np.full((sum(map(len, matrices)), len(score_columns)), np.nan)
-    start = 0
-    for matrix in matrices:
-        end = start + len(matrix)
-        positions = [column_positions[cand] for cand in matrix.score_columns]
-        scores[start:end, positions] = matrix.scores
-        start = end
-
-    return ScoreMatrix(
-        voter_weight_data=_concatenate_voter_weight_data(
-            [matrix.voter_weight_data for matrix in matrices]
-        ),
-        scores=scores,
-        score_columns=score_columns,
-        candidates=candidates,
-    )

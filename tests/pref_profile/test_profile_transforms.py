@@ -1,4 +1,5 @@
 import re
+import warnings
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
@@ -561,8 +562,9 @@ def test_probability_function_rejects_return_of_a_non_real_number(rank_profile, 
 
 
 @pytest.mark.parametrize("probability", [False, np.False_])
-def test_probability_accepts_false_as_zero(rank_profile, probability):
-    assert rank_profile.map(reverse, probability) is rank_profile
+def test_probability_rejects_false(rank_profile, probability):
+    with pytest.raises(TypeError, match="real number"):
+        rank_profile.map(reverse, probability)
 
 
 @pytest.mark.parametrize("probability", ["0.5", Decimal("0.5")])
@@ -821,9 +823,11 @@ def test_empty_profiles_are_returned_as_is():
     assert empty_score.map(lambda row, rng: row) is empty_score
 
 
-def test_zero_probability_returns_the_profile_without_checking_the_other_arguments(rank_profile):
-    assert rank_profile.map("not a function", 0.0) is rank_profile
-    assert rank_profile.transform("not a transform", 0) is rank_profile
+def test_zero_probability_still_checks_the_function_and_the_transform(rank_profile):
+    with pytest.raises(TransformContractError):
+        rank_profile.map("not a function", 0.0)
+    with pytest.raises(TransformContractError):
+        rank_profile.transform("not a transform", 0)
 
 
 # the generator
@@ -1173,3 +1177,184 @@ def test_sampled_voter_sets_are_random():
         frequency = sum(voter in selected for selected in selected_sets) / 200
         assert frequency == pytest.approx(0.5, abs=0.15)
     assert relabeled_voters(3) == selected_sets[3]
+
+
+class IdentityTransform:
+    def transform_matrix(self, matrix, rng):
+        return matrix
+
+
+def identity_row(row, rng):
+    return row
+
+
+PROFILES_BY_KIND = {
+    "rank": {
+        1: lambda: RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=2)]),
+        2: lambda: RankProfile(
+            ballots=[
+                RankBallot(ranking=[{"A"}, {"B"}], weight=2),
+                RankBallot(ranking=[{"B"}, {"A"}], weight=1),
+            ]
+        ),
+    },
+    "score": {
+        1: lambda: ScoreProfile(
+            ballots=[ScoreBallot(scores={"A": 1}, weight=2)], candidates=["A", "B"]
+        ),
+        2: lambda: ScoreProfile(
+            ballots=[
+                ScoreBallot(scores={"A": 1}, weight=2),
+                ScoreBallot(scores={"B": 2}, weight=1),
+            ],
+            candidates=["A", "B"],
+        ),
+    },
+}
+
+
+@pytest.mark.parametrize("kind", ["rank", "score"])
+@pytest.mark.parametrize("method", ["map", "transform"])
+def test_per_voter_probability_validation(kind, method):
+    profiles = {num_rows: make() for num_rows, make in PROFILES_BY_KIND[kind].items()}
+    profile = profiles[2]
+    valid = identity_row if method == "map" else IdentityTransform()
+
+    def run(probability, on=profile):
+        return getattr(on, method)(valid, probability, rng=0)
+
+    for probability in (0.5, 1, np.float32(0.5), Fraction(1, 2)):
+        assert isinstance(run(probability), type(profile))
+
+    for probability in (True, False, np.True_, np.False_, "0.5", Decimal("0.5"), None, [0.5], {}):
+        with pytest.raises(TypeError, match="real number"):
+            run(probability)
+
+    for probability in (float("nan"), 1.5, -0.1):
+        with pytest.raises(ValueError, match="must lie in"):
+            run(probability)
+
+    for returned in (0.5, True, np.True_, "0.5", Decimal("0.5")):
+        assert isinstance(run(lambda row, returned=returned: returned), type(profile))
+
+    invalid_returns: list[tuple[RankProfile | ScoreProfile, object]] = [
+        (on, returned) for on in profiles.values() for returned in ([0.5], [])
+    ]
+    invalid_returns += [(profile, returned) for returned in (float("nan"), 1.5, -0.1, "high", None)]
+    for on, returned in invalid_returns:
+        with pytest.raises(ValueError, match="real number") as error:
+            run(lambda row, returned=returned: returned, on)
+        assert "bin_mask" not in str(error.value)
+
+    invalid_fn = "not callable" if method == "map" else object()
+    with pytest.raises(TransformContractError):
+        getattr(profile, method)(invalid_fn, 0)
+
+    assert getattr(profile, method)(valid, 0) is profile
+
+
+class DropCand:
+    def transform_matrix(self, matrix, rng):
+        return replace(matrix, candidates=("A", "B"))
+
+
+def test_transform_selecting_every_voter_without_zero_weight_rows_uses_the_returned_candidates():
+    profile = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=50)], candidates=["A", "B", "C"]
+    )
+
+    transformed = profile.transform(DropCand(), 0.99999, rng=0)
+
+    assert transformed.candidates == ("A", "B")
+
+
+def test_transform_with_an_unselected_zero_weight_row_keeps_the_profile_candidates():
+    profile = RankProfile(
+        ballots=[
+            RankBallot(ranking=[{"A"}, {"B"}], weight=50),
+            RankBallot(ranking=[{"B"}, {"A"}], weight=0),
+        ],
+        candidates=["A", "B", "C"],
+    )
+
+    transformed = profile.transform(DropCand(), 0.99999, rng=0)
+
+    assert transformed.candidates == ("A", "B", "C")
+
+
+class AddHalfToWeights:
+    def transform_matrix(self, matrix, rng):
+        weights = np.asarray(matrix.voter_weight_data.weights, dtype=np.float64) + 0.5
+        return replace(matrix, voter_weight_data=matrix.voter_weight_data.with_weights(weights))
+
+
+@pytest.fixture
+def fraction_profile() -> RankProfile:
+    return RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=Fraction(10))])
+
+
+def test_transform_selecting_every_row_keeps_the_returned_float_weights(fraction_profile):
+    transformed = fraction_profile.transform(AddHalfToWeights())
+
+    weights = transformed.to_df()["Weight"].tolist()
+    assert weights == [10.5]
+    assert not any(isinstance(weight, Fraction) for weight in weights)
+
+
+def test_transform_stacking_float_weights_under_fraction_weights_raises(fraction_profile):
+    with pytest.raises(ProfileError):
+        fraction_profile.transform(AddHalfToWeights(), 0.5, rng=0)
+
+
+def test_map_keeps_whitespace_in_a_new_candidate():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+
+    transformed = profile.map(lambda row, rng: [frozenset({" Z "})])
+
+    assert transformed.candidates == ("A", "B", " Z ")
+    assert transformed._matrix.get_ranking(0) == (frozenset({" Z "}),)
+
+
+def test_map_adds_a_name_with_whitespace_as_a_new_candidate():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+
+    transformed = profile.map(lambda row, rng: [frozenset({" A "})])
+
+    assert transformed.candidates == ("A", "B", " A ")
+    assert transformed._matrix.get_ranking(0) == (frozenset({" A "}),)
+
+
+@pytest.mark.parametrize("new_cand", ["a:b", -1])
+def test_map_rejects_an_invalid_new_candidate(new_cand):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+
+    with pytest.raises(ValueError, match="candidates added by row_transform_fn"):
+        profile.map(lambda row, rng: [frozenset({new_cand})])
+
+
+class AddsCandidate:
+    def __init__(self, new_cand):
+        self.new_cand = new_cand
+
+    def transform_matrix(self, matrix, rng):
+        return replace(matrix, candidates=(*matrix.candidates, self.new_cand))
+
+
+@pytest.mark.parametrize("new_cand", ["~", "a:b", -1])
+def test_transform_rejects_an_invalid_new_candidate(new_cand):
+    ranked = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+    scored = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1})], candidates=["A"])
+
+    for profile in (ranked, scored):
+        with pytest.raises(ValueError, match="candidates added by profile_transform"):
+            profile.transform(AddsCandidate(new_cand))
+
+
+def test_map_and_transform_do_not_warn_again_about_existing_str_and_int_candidates():
+    with pytest.warns(UserWarning, match="both str and int"):
+        profile = RankProfile(ballots=[RankBallot(ranking=[{"1"}, {1}])])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        profile.map(identity_row)
+        profile.transform(IdentityTransform())

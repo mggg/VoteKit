@@ -91,10 +91,6 @@ class JitterScores:
 
         unit_scores.setflags(write=False)
 
-        # the jittered matrix is valid without being validated again: scores stay non-negative and
-        # finite, unscored (NaN) entries stay unscored, and undeclared columns are never changed
         jittered_matrix = shallow_copy(voter_matrix)
         object.__setattr__(jittered_matrix, "scores", unit_scores)
-        # jittering can make two score rows equal
-        object.__setattr__(jittered_matrix, "is_grouped", False)
         return jittered_matrix
