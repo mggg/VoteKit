@@ -64,7 +64,7 @@ def _validate_ranking(
 
     Raises:
         TransformContractError: The ranking is not a 1D array or sequence, holds entries other than
-            sets or frozensets, uses "~" inside a candidate set, or pads before a ranked position.
+            sets or frozensets.
     """
     if not isinstance(returned_ranking, (np.ndarray, Sequence)):
         raise TransformContractError(
@@ -84,7 +84,6 @@ def _validate_ranking(
             f" Returned {returned_ranking} for the ballot {matrix.get_ranking(ranking_idx)}."
         )
 
-    seen_padding = False
     for position, cand_set in enumerate(ranking):
         if not isinstance(cand_set, (set, frozenset)):
             raise TransformContractError(
@@ -94,20 +93,7 @@ def _validate_ranking(
             )
         cand_set = frozenset(cand_set)
         ranking[position] = cand_set
-        if "~" in cand_set and cand_set != END_OF_RANKING_SET:
-            raise TransformContractError(
-                "row_transform_fn may only use '~' as the padding frozenset({'~'}), not inside"
-                f" a candidate set. Returned {returned_ranking} for the ballot"
-                f" {matrix.get_ranking(ranking_idx)}."
-            )
 
-        if cand_set == END_OF_RANKING_SET:
-            seen_padding = True
-        elif seen_padding:
-            raise TransformContractError(
-                "row_transform_fn must put frozenset({'~'}) only at the end of a ranking."
-                f" Returned {returned_ranking} for the ballot {matrix.get_ranking(ranking_idx)}."
-            )
     return ranking
 
 
@@ -129,6 +115,12 @@ def _build_rank_matrix(rankings: list[NDArray[np.object_]], matrix: RankMatrix) 
 
     Returns:
         RankMatrix: Matrix of the rankings.
+
+    Raises:
+        ValueError: A ranking has a nonpadding position following tilde.
+        ValueError: A ranking has a candidate set that contains tilde.
+        TypeError: A ranking has a candidate set that contains a candidate other than a string or
+            a non-boolean integer.
     """
     longest_ranking_length = max(map(len, rankings), default=0)
     if all(len(ranking) == longest_ranking_length for ranking in rankings):

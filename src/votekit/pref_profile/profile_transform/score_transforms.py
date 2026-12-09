@@ -1,53 +1,80 @@
 import math
 from copy import copy as shallow_copy
 from dataclasses import dataclass
+from numbers import Real
+from typing import Literal
 
 import numpy as np
 
 from votekit.pref_profile.profile_matrix import ScoreMatrix
 from votekit.pref_profile.profile_transform.transform_utils import (
-    _int_weights,
     _validate_one_voter_per_unit_weight,
 )
 
 
-@dataclass
+@dataclass(frozen=True)
 class JitterScores:
     """
-    ProfileTransform class to move one random candidate's score up or down on each ballot.
+    ProfileTransform class to jitter a random candidate's score up or down for each voter.
 
-    For each ballot, a candidate is drawn uniformly from the profile's candidates and a direction,
-    up or down, is drawn uniformly. The candidate's score moves by ``step`` in that direction. An
-    unscored candidate (NaN) stays unscored, so that ballot is unchanged. Scores cannot be negative,
-    so a move below 0 stops at 0, and if ``max_score`` is given, a move above it stops at it.
-    Undeclared score columns are never drawn.
+    Each voter draws one of its candidates uniformly, then its own step from ``jitter_type``. The
+    step dicates how much and in what direction the candidate's score moves. The sampled step is
+    added to the candidate's score. The jittered score is clamped to be at least 0 and at most
+    ``max_score`` if provided.
 
-    Use with ``transform``, whose ``per_voter_probability`` selects the ballots to jitter. Each
-    selected voter receives its own move, so rows are split into one row per unit of weight. A
-    zero-weight ballot has no voters, so it is kept unchanged. The moves are drawn from the
-    generator ``transform`` passes in, so its ``rng`` reproduces them.
+    Jitter steps are drawn from one of three distributions based on ``jitter_type``. The
+    ``max_jitter_step`` determines the range of the distribution. The options are:
+
+    - ``"uniform"``: every step in [-max_jitter_step, max_jitter_step] is equally likely,
+        including 0.
+    - ``"binomial"``: step is sampled from Binomial(2 * ``max_jitter_step``, 0.5) shifted to center
+        at 0; step size of 0 is most likely and large steps are less likely.
+    - ``None``: step size is exactly ``max_jitter_step`` up or down, each with the same probability.
+
+    Use with ``transform``. Each voter is jittered independently, so rows are split into one row
+    per unit of weight. A zero-weight ballot has no voters, so it is kept unchanged.
+    The random noise generator ``transform`` passes in is used to sample the candidates to jitter
+    and steps to jitter by.
 
     Attributes:
-        step (float, optional): Size of each move in score. Defaults to 1.0.
-        max_score (float, optional): Highest score a move can reach. Every score on the ballots the
-            transform receives must already be at most ``max_score``. Defaults to None.
+        max_score (float | None, optional): Highest score a jittered score can reach. Defaults to
+            None.
+        max_jitter_step (int, optional): Largest step size a score can be jittered up or down.
+            Defaults to 1.
+        jitter_type (Literal["uniform", "binomial"] | None, optional): Distribution of the steps.
+            Defaults to "uniform".
 
     Raises:
-        ValueError: ``step`` is not a positive finite number, or ``max_score`` is not a non-negative
-            finite number.
-        ValueError: A ballot already gives a score above ``max_score``.
+        ValueError: ``max_jitter_step`` is not a positive integer, ``jitter_type`` is not one of
+            the options, or ``max_score`` is not a non-negative finite number.
+        ValueError: A ballot already gives a declared candidate a score above ``max_score``.
         ValueError: The matrix has non-integral weights, so its voters cannot be counted.
-        ProfileError: A row's non-empty voter set does not have one voter per unit of weight.
+        ValueError: A row's non-empty voter set does not have one voter per unit of weight.
     """
 
-    step: float = 1.0
     max_score: float | None = None
+    max_jitter_step: int = 1
+    jitter_type: Literal["uniform", "binomial"] | None = "uniform"
 
     def __post_init__(self) -> None:
-        if not (math.isfinite(self.step) and self.step > 0):
-            raise ValueError(f"step must be a positive finite number, received {self.step}.")
-        if self.max_score is not None and not (
-            math.isfinite(self.max_score) and self.max_score >= 0
+        if (
+            isinstance(self.max_jitter_step, bool)
+            or not isinstance(self.max_jitter_step, int)
+            or self.max_jitter_step <= 0
+        ):
+            raise ValueError(
+                f"max_jitter_step must be a positive integer, received {self.max_jitter_step}."
+            )
+        if self.jitter_type not in ("uniform", "binomial", None):
+            raise ValueError(
+                "jitter_type must be 'uniform', 'binomial', or None, received"
+                f" {self.jitter_type!r}."
+            )
+        if self.max_score is not None and (
+            isinstance(self.max_score, bool)
+            or not isinstance(self.max_score, Real)
+            or not math.isfinite(self.max_score)
+            or self.max_score < 0
         ):
             raise ValueError(
                 f"max_score must be a non-negative finite number, received {self.max_score}."
@@ -56,41 +83,45 @@ class JitterScores:
     def transform_matrix(self, matrix: ScoreMatrix, rng: np.random.Generator) -> ScoreMatrix:
         if len(matrix) == 0:
             return matrix
+
         _validate_one_voter_per_unit_weight(matrix)
 
-        candidates = frozenset(matrix.candidates)
-        declared_columns = np.array(
-            [column for column, cand in enumerate(matrix.score_columns) if cand in candidates],
-            dtype=np.intp,
-        )
+        declared_columns = np.array([col for _, col in matrix._declared_score_columns])
         if len(declared_columns) == 0:
             return matrix
 
         if self.max_score is not None:
-            above_max = matrix.scores[:, declared_columns] > self.max_score
-            if np.any(above_max):
-                max_matrix_score = np.nanmax(matrix.scores[:, declared_columns])
+            declared_scores = matrix.scores[:, declared_columns]
+            if np.any(declared_scores > self.max_score):
                 raise ValueError(
                     f"max_score {self.max_score} is below max score given in the matrix,"
-                    f" {max_matrix_score}. Set max_score to at least the profile's highest score."
+                    f" {np.nanmax(declared_scores)}. Set max_score to at least the profile's"
+                    " highest score."
                 )
 
+        # one row per voter, so each voter gets its own jitter sampled at random.
         voter_matrix = matrix._split_into_unit_weight_rows()
-        unit_scores = voter_matrix.scores.copy()
+        scores = voter_matrix.scores.copy()
+        # only jitter voters with positive weight
+        voters = np.flatnonzero(voter_matrix.voter_weight_data.weights > 0)
 
-        row_idxs = np.flatnonzero(_int_weights(voter_matrix.voter_weight_data) > 0)
-        jitter_columns = declared_columns[
-            rng.integers(0, len(declared_columns), size=len(row_idxs))
-        ]
-        score_moves = rng.choice([-self.step, self.step], size=len(row_idxs))
+        # each voter draws a declared candidate, then its own step for that candidate
+        jitter_columns = declared_columns[rng.integers(0, len(declared_columns), size=len(voters))]
+        max_step = self.max_jitter_step
+        if self.jitter_type == "uniform":
+            jitter_steps = rng.integers(-max_step, max_step + 1, size=len(voters))
+        elif self.jitter_type == "binomial":
+            jitter_steps = rng.binomial(2 * max_step, 0.5, size=len(voters)) - max_step
+        else:
+            directions = 2 * rng.integers(0, 2, size=len(voters)) - 1
+            jitter_steps = max_step * directions
 
-        jittered_scores = np.maximum(unit_scores[row_idxs, jitter_columns] + score_moves, 0.0)
-        if self.max_score is not None:
-            jittered_scores = np.minimum(jittered_scores, self.max_score)
-        unit_scores[row_idxs, jitter_columns] = jittered_scores
-
-        unit_scores.setflags(write=False)
+        upper_score_limit = np.inf if self.max_score is None else self.max_score
+        scores[voters, jitter_columns] = np.clip(
+            scores[voters, jitter_columns] + jitter_steps, 0, upper_score_limit
+        )
+        scores.setflags(write=False)
 
         jittered_matrix = shallow_copy(voter_matrix)
-        object.__setattr__(jittered_matrix, "scores", unit_scores)
+        object.__setattr__(jittered_matrix, "scores", scores)
         return jittered_matrix

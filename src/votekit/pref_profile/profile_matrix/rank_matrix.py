@@ -330,7 +330,7 @@ class RankMatrix:
         return cls(
             voter_weight_data=voter_weight_data,
             rankings=rankings,
-            cand_sets=tuple(cand_set_to_id),  # insertion order is ID order
+            cand_sets=tuple(cand_set_to_id),
             ranking_columns=tuple(ranking_columns),
             candidates=tuple(candidates),
         )
@@ -495,6 +495,21 @@ class RankMatrix:
             axis=1,
             arr=self.rankings,
         )
+
+    def ballot_lengths(self) -> np.ndarray:
+        """
+        Count the number of ranking positions for each ballot, including empty sets.
+
+        Example:
+            [-2, -1, -1, -1] has a ballot length of 1, but [-1, -1, -1, -1] has a length of zero.
+            (-2 means empty set, -1 means tilde padding.)
+
+        Returns:
+            Array of ballot lengths up to the num_ranking_positions.
+
+        """
+        rank_positions = self.rankings != END_OF_RANKING_ID
+        return rank_positions.sum(axis=1)
 
     def to_df(self, *, rows: NDArray[np.intp] | None = None) -> pd.DataFrame:
         """
@@ -676,7 +691,7 @@ class RankMatrix:
         """
         selected_data, selected_rows, unselected_data, unselected_rows = (
             self.voter_weight_data._apply_bin_mask(
-                bin_mask, split_voters=split_voters, rng=rng_func
+                bin_mask, split_voters=split_voters, rng_func=rng_func
             )
         )
 

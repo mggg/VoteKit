@@ -425,7 +425,7 @@ class ProfileVoterWeightData:
         bin_mask: NDArray[np.intp],
         *,
         split_voters: bool = True,
-        rng: np.random.Generator | None = None,
+        rng_func: np.random.Generator | None = None,
     ) -> tuple[
         ProfileVoterWeightData, NDArray[np.bool_], ProfileVoterWeightData, NDArray[np.bool_]
     ]:
@@ -445,7 +445,7 @@ class ProfileVoterWeightData:
                 at the row's weight.
             split_voters (bool, optional): Whether to split a row's voters between the parts
                 rather than share them. Defaults to True.
-            rng (np.random.Generator, optional): Generator for choosing the selected voters.
+            rng_func (np.random.Generator, optional): Generator for choosing the selected voters.
                 Defaults to None, which selects the first voters in sorted order.
 
         Returns:
@@ -467,7 +467,7 @@ class ProfileVoterWeightData:
         if np.any(bin_mask < 0):
             raise ValueError("bin_mask entries must be non-negative.")
 
-        # a bin_mask above a row's weight masks out the whole row
+        # a bin_mask above a row's weight selects up to the row's weight
         masked_weights = np.minimum(bin_mask, self.weights)
         remaining_weights = self.weights - masked_weights
 
@@ -482,29 +482,9 @@ class ProfileVoterWeightData:
 
         unselected_weights = remaining_weights[unselected_rows]
 
-        selected_voter_sets = unselected_voter_sets = None
-        if self.voter_sets is not None:
-            selected_voter_sets = self.voter_sets.copy()
-            unselected_voter_sets = self.voter_sets.copy()
-            if split_voters:
-                for row in np.flatnonzero(selected_rows & unselected_rows):
-                    voter_set = self.voter_sets[row]
-                    if not voter_set:
-                        continue
-                    if len(voter_set) != self.weights[row]:
-                        raise ValueError(
-                            "A row split by the bin_mask must have one voter per unit of weight."
-                            f" Row {row} has a voter set of size {len(voter_set)} but"
-                            f" weight {self.weights[row]}."
-                        )
-                    voters = sorted(voter_set, key=str)
-                    if rng is not None:
-                        rng.shuffle(voters)
-                    num_selected = int(bin_mask[row])
-                    selected_voter_sets[row] = frozenset(voters[:num_selected])
-                    unselected_voter_sets[row] = frozenset(voters[num_selected:])
-            selected_voter_sets = selected_voter_sets[selected_rows]
-            unselected_voter_sets = unselected_voter_sets[unselected_rows]
+        selected_voter_sets, unselected_voter_sets = self._partition_voter_sets(
+            bin_mask, selected_rows, unselected_rows, split_voters=split_voters, rng_func=rng_func
+        )
 
         labels = self.ballot_index if self.ballot_index is not None else np.arange(len(self))
 
@@ -521,6 +501,70 @@ class ProfileVoterWeightData:
             ballot_index=labels[unselected_rows],
         )
         return selected_data, selected_rows, unselected_data, unselected_rows
+
+    def _partition_voter_sets(
+        self,
+        bin_mask: NDArray[np.intp],
+        selected_rows: NDArray[np.bool_],
+        unselected_rows: NDArray[np.bool_],
+        *,
+        split_voters: bool,
+        rng_func: np.random.Generator | None,
+    ) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """
+        Partition the voter sets between selected voters and unselected voters.
+
+        Only splits voters when a row's weight is split between selected and unselected. The
+        voter sets are shuffled prior to partitioning if a generator is provided, otherwise the
+        voters are selected in sorted order.
+
+        Args:
+            bin_mask (np.ndarray[np.intp]): Bin mask of integer weight to select from each row.
+                Capped at the row's weight.
+            selected_rows (np.ndarray[np.bool_]): Binary mask for selected rows to split voters.
+            unselected_rows (np.ndarray[np.bool_]): Binary mask for unselected rows.
+            split_voters (bool): Whether to split the voter sets. If False, apply binary masks to
+                voter sets without splitting up the voter sets.
+            rng_func (np.random.Generator | None): Generator to sample voter sets.
+
+        Returns:
+            tuple[np.ndarray | None, np.ndarray | None]: Selected voter sets and unselected voter
+                sets.
+        """
+        voter_sets = self.voter_sets
+
+        if voter_sets is None:
+            return None, None
+
+        if not split_voters:
+            return voter_sets[selected_rows], voter_sets[unselected_rows]
+
+        selected_voter_sets = voter_sets.copy()
+        unselected_voter_sets = voter_sets.copy()
+
+        for row in np.flatnonzero(selected_rows & unselected_rows):
+            voter_set = voter_sets[row]
+
+            if not voter_set:
+                continue
+
+            if len(voter_set) != self.weights[row]:
+                raise ValueError(
+                    "A row split by the bin_mask must have one voter per unit of weight."
+                    f" Row {row} has a voter set of size {len(voter_set)} but"
+                    f" weight {self.weights[row]}."
+                )
+
+            voters = sorted(voter_set, key=str)
+
+            if rng_func is not None:
+                rng_func.shuffle(voters)
+
+            num_selected = int(bin_mask[row])
+            selected_voter_sets[row] = frozenset(voters[:num_selected])
+            unselected_voter_sets[row] = frozenset(voters[num_selected:])
+
+        return selected_voter_sets[selected_rows], unselected_voter_sets[unselected_rows]
 
     def _split_into_unit_weight_rows(self) -> tuple[ProfileVoterWeightData, NDArray[np.int64]]:
         """

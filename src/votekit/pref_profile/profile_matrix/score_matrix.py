@@ -402,7 +402,7 @@ class ScoreMatrix:
         """
         selected_data, selected_rows, unselected_data, unselected_rows = (
             self.voter_weight_data._apply_bin_mask(
-                bin_mask, split_voters=split_voters, rng=rng_func
+                bin_mask, split_voters=split_voters, rng_func=rng_func
             )
         )
 

@@ -10,7 +10,9 @@ from votekit.constants import (
 )
 from votekit.pref_profile.pref_profile._candidate_names import _normalize_candidate_name
 from votekit.pref_profile.profile_matrix import RankMatrix
-from votekit.pref_profile.profile_matrix.shared_data import _concatenate_voter_weight_data
+from votekit.pref_profile.profile_matrix.shared_data import (
+    _concatenate_voter_weight_data,
+)
 from votekit.pref_profile.profile_transform.transform_utils import (
     _int_weights,
     _validate_one_voter_per_unit_weight,
@@ -182,62 +184,83 @@ class SwapAdjacentRankPositions:
     """
     ProfileTransform class to swap one random pair of adjacent ranking positions for each voter.
 
-    For each voter, a position is drawn uniformly from the profile's ranking positions and a
-    direction, left or right, is drawn uniformly. The ballot's candidate sets at that position and
-    its neighbor are swapped. If the neighbor falls off either end of the ranking positions, or
-    either position is unranked padding, the ballot is unchanged. An empty ranking position is
-    swapped like any other position.
-
-    Rather than drawing for each voter, one multinomial per row draws how many of its voters make
-    each of the 2m moves (a position and a direction) for m ranking positions. The moves are
-    binned by the adjacent pair they swap, and moves off either end or into padding are no-ops.
-    Each pair's voters are binned out of the row in turn, subtracting them from the voters left,
-    and the voters left at the end keep their ballot. A row's voters are assigned to its outcomes
-    at random.
+    For each voter, a position is drawn uniformly from the gaps between the profile's ranking
+    positions. The candidate sets adjacent to that gap are swapped. If the neighbor falls off either
+    end of the ranking positions, or either position is unranked padding, the ballot is unchanged.
+    An empty ranking position is swapped like any other position.
 
     Use with ``transform``, whose ``per_voter_probability`` selects the voters to swap. The swaps
     are drawn from the generator ``transform`` passes in, so its ``rng`` reproduces them.
 
+    Args:
+        normalize_by_ballot_length (bool): Swap probabilities are normalized by either the number of
+            ranking positions in the matrix or by the ballot length, i.e. number of rank positions
+            before the end of ranking. By default, the probabilities are normalized by the number of
+            ranking positions.
+
     Raises:
         ValueError: The matrix has non-integral weights, so its voters cannot be counted.
-        ProfileError: A row's non-empty voter set does not have one voter per unit of weight.
+        ValueError: A row's non-empty voter set does not have one voter per unit of weight.
     """
+
+    normalize_by_ballot_length: bool = False
 
     def transform_matrix(self, matrix: RankMatrix, rng: np.random.Generator) -> RankMatrix:
         _validate_one_voter_per_unit_weight(matrix)
-        num_positions = matrix.num_ranking_positions
-        if len(matrix) == 0 or num_positions < 2:
+
+        if len(matrix) == 0 or matrix.num_ranking_positions < 2:
             return matrix
 
+        rank_positions = matrix.rankings != END_OF_RANKING_ID
+        rank_swap_gaps = rank_positions[:, 1:]
+        no_op_gap = np.ones(len(matrix))
+        if self.normalize_by_ballot_length:
+            swap_options = np.column_stack((rank_swap_gaps, no_op_gap))
+
+            swap_probabilities = swap_options / np.maximum(matrix.ballot_lengths()[:, None], 1)
+        else:
+            no_op_gaps = np.column_stack((~rank_swap_gaps, no_op_gap))
+            no_op_sum = no_op_gaps.sum(axis=1)
+            swap_options = np.column_stack((rank_swap_gaps, no_op_sum))
+            swap_probabilities = swap_options / matrix.num_ranking_positions
+
         weights = _int_weights(matrix.voter_weight_data)
-        move_probabilities = np.full(2 * num_positions, 1 / (2 * num_positions))
-        moves = rng.multinomial(weights, move_probabilities).reshape(len(matrix), num_positions, 2)
-        moves_left, moves_right = moves[:, :, 0], moves[:, :, 1]
+        gap_swaps = rng.multinomial(weights, swap_probabilities)
 
-        swap_counts = moves_right[:, :-1] + moves_left[:, 1:]
-        is_ranked = matrix.rankings != END_OF_RANKING_ID
-        swap_counts[~(is_ranked[:, :-1] & is_ranked[:, 1:])] = 0
+        # the last column is the no-op gap, so the rest are swaps of positions i and i + 1
+        swap_counts = gap_swaps[:, :-1]
+        num_swaps = swap_counts.sum(axis=1)
+        if not num_swaps.any():
+            return matrix
 
-        unswapped_matrix = matrix
-        swapped_rankings, swapped_voter_data = [], []
-        for left in range(num_positions - 1):
-            pair_counts = swap_counts[:, left]
-            swapped_matrix, unswapped_matrix = unswapped_matrix._apply_bin_mask(
-                pair_counts, rng_func=rng
+        matrix_to_swap, unswapped_matrix = matrix._apply_bin_mask(num_swaps, rng_func=rng)
+        swap_counts = swap_counts[(num_swaps != 0)]
+        swapped_rankings, swapped_matrix_data = [], []
+        for swap_idx in range(swap_counts.shape[1]):
+            if len(matrix_to_swap) == 0:
+                break
+
+            swap_counts_for_gap = swap_counts[:, swap_idx]
+            if not swap_counts_for_gap.any():
+                continue
+
+            swapped_matrix, matrix_to_swap = matrix_to_swap._apply_bin_mask(
+                swap_counts_for_gap, rng_func=rng
             )
 
-            swapped_columns = np.arange(num_positions)
-            swapped_columns[[left, left + 1]] = [left + 1, left]
-            swapped_rankings.append(swapped_matrix.rankings[:, swapped_columns])
-            swapped_voter_data.append(swapped_matrix.voter_weight_data)
+            new_rankings = swapped_matrix.rankings.copy()
+            new_rankings[:, [swap_idx, swap_idx + 1]] = new_rankings[:, [swap_idx + 1, swap_idx]]
+            swapped_rankings.append(new_rankings)
+            swapped_matrix_data.append(swapped_matrix.voter_weight_data)
 
-            weights = weights - pair_counts
-            still_unswapped = (weights > 0) | (pair_counts == 0)
-            weights, swap_counts = weights[still_unswapped], swap_counts[still_unswapped]
+            # _apply_bin_mask drops rows with all weight selected from matrix_to_swap.
+            # Remove those rows from swap_counts, so matrix_to_swap and swap_counts stay aligned.
+            swap_counts[:, swap_idx] = 0
+            swap_counts = swap_counts[(swap_counts.any(axis=1))]
 
         return RankMatrix(
             voter_weight_data=_concatenate_voter_weight_data(
-                [unswapped_matrix.voter_weight_data, *swapped_voter_data]
+                [unswapped_matrix.voter_weight_data, *swapped_matrix_data]
             ),
             rankings=np.concatenate([unswapped_matrix.rankings, *swapped_rankings]),
             cand_sets=matrix.cand_sets,

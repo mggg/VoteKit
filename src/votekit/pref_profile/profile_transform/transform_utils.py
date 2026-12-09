@@ -1,7 +1,6 @@
 import numpy as np
 from numpy.typing import NDArray
 
-from votekit.exceptions import ProfileError
 from votekit.pref_profile.profile_matrix import RankMatrix, ScoreMatrix
 from votekit.pref_profile.profile_matrix.shared_data import ProfileVoterWeightData
 
@@ -18,7 +17,7 @@ def _validate_one_voter_per_unit_weight(matrix: RankMatrix | ScoreMatrix) -> Non
 
     Raises:
         ValueError: The matrix has non-integral weights.
-        ProfileError: A row's non-empty voter set does not match its weight.
+        ValueError: A row's non-empty voter set does not match its weight.
     """
     matrix_data = matrix.voter_weight_data
     if matrix_data.has_fraction_weights:
@@ -47,7 +46,7 @@ def _validate_one_voter_per_unit_weight(matrix: RankMatrix | ScoreMatrix) -> Non
             ballot = matrix.get_ranking(row_idx)
         else:
             ballot = matrix.get_scores(row_idx)
-        raise ProfileError(
+        raise ValueError(
             "Cannot split the voters of a ballot whose voter set does not match its weight. The"
             f" ballot {ballot} has a voter set of size {voter_set_sizes[row_idx]} but weight"
             f" {weights[row_idx]}."

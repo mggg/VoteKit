@@ -300,17 +300,17 @@ def test_ranking_function_rejects_return_of_a_2d_array(rank_profile):
 
 
 def test_ranking_function_rejects_padding_before_a_ranked_position(rank_profile):
-    with pytest.raises(TransformContractError, match="only at the end of a ranking"):
+    with pytest.raises(ValueError, match="'~' values can only trail on a ranking"):
         rank_profile.map(lambda row, rng: [END_OF_RANKING_SET, frozenset({"A"}), frozenset({"B"})])
 
 
 def test_ranking_function_rejects_an_empty_position_after_padding(rank_profile):
-    with pytest.raises(TransformContractError, match="only at the end of a ranking"):
+    with pytest.raises(ValueError, match="'~' values can only trail on a ranking"):
         rank_profile.map(lambda row, rng: [frozenset({"A"}), END_OF_RANKING_SET, frozenset()])
 
 
 def test_ranking_function_rejects_tilde_inside_a_candidate_set(rank_profile):
-    with pytest.raises(TransformContractError, match="only use '~' as the padding"):
+    with pytest.raises(ValueError, match="cannot contain '~'"):
         rank_profile.map(
             lambda row, rng: [frozenset({"A", "~"}), END_OF_RANKING_SET, END_OF_RANKING_SET]
         )
@@ -645,7 +645,7 @@ def test_sampling_rejects_voter_sets_not_matching_weights_even_when_none_are_sel
         ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=3, voter_set={"v1", "v2"})]
     )
 
-    with pytest.raises(ProfileError, match="voter set of size 2 but weight 3"):
+    with pytest.raises(ValueError, match="voter set of size 2 but weight 3"):
         profile.map(reverse, lambda row: 0.0)
 
 
@@ -654,7 +654,7 @@ def test_per_voter_rejects_voter_sets_not_matching_weights_at_probability_one():
         ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=3, voter_set={"v1", "v2"})]
     )
 
-    with pytest.raises(ProfileError, match="voter set of size 2 but weight 3"):
+    with pytest.raises(ValueError, match="voter set of size 2 but weight 3"):
         profile.map(reverse)
 
 
@@ -681,7 +681,7 @@ def test_voter_set_mismatch_shows_the_ballot():
     profile = RankProfile(df=df, candidates=["A", "B"], max_ranking_length=1)
 
     with pytest.raises(
-        ProfileError, match=re.escape("ballot (frozenset({'B'}),) has a voter set of size 2")
+        ValueError, match=re.escape("ballot (frozenset({'B'}),) has a voter set of size 2")
     ):
         profile.map(reverse, 0.5)
 
@@ -1311,14 +1311,119 @@ def test_transform_rejects_an_invalid_new_candidate(new_cand):
             profile.transform(AddsCandidate(new_cand))
 
 
-def test_map_and_transform_do_not_warn_again_about_existing_str_and_int_candidates():
+def test_map_does_not_warn_again_about_existing_str_and_int_candidates():
     with pytest.warns(UserWarning, match="both str and int"):
         profile = RankProfile(ballots=[RankBallot(ranking=[{"1"}, {1}])])
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         profile.map(identity)
+
+
+def test_transform_warns_again_about_str_and_int_candidates_in_the_transformed_matrix():
+    with pytest.warns(UserWarning, match="both str and int"):
+        profile = RankProfile(ballots=[RankBallot(ranking=[{"1"}, {1}])])
+
+    with pytest.warns(UserWarning, match="both str and int"):
         profile.transform(IdentityTransform())
+
+
+def ranks_z_first(row, rng):
+    return [frozenset({"Z"}), *row[1:]]
+
+
+def test_map_adds_a_candidate_ranked_by_every_voter_once(rank_profile):
+    mapped = rank_profile.map(ranks_z_first)
+
+    assert mapped.candidates == ("A", "B", "C", "Z")
+
+
+def test_map_adds_a_candidate_ranked_by_some_voters_once(rank_profile):
+    mapped = rank_profile.map(ranks_z_first, lambda row: row[0] == {"A"})
+
+    assert mapped.candidates == ("A", "B", "C", "Z")
+
+
+class ReplacesCandidates:
+    def __init__(self, candidates):
+        self.candidates = candidates
+
+    def transform_matrix(self, matrix, rng):
+        return replace(matrix, candidates=self.candidates)
+
+
+@pytest.mark.parametrize("probability", [1.0, lambda row: row[0] == {"A"}])
+@pytest.mark.parametrize("candidates", [("A", "B", "C", "Z", "Z"), ("A", "B", "C", np.str_("A"))])
+def test_transform_rejects_duplicate_candidates(rank_profile, probability, candidates):
+    with pytest.raises(ValueError, match="unique"):
+        rank_profile.transform(ReplacesCandidates(candidates), probability)
+
+
+def test_transform_rejects_duplicate_candidates_in_a_score_profile(score_profile):
+    with pytest.raises(ValueError, match="unique"):
+        score_profile.transform(ReplacesCandidates(("A", "B", "A")))
+
+
+@pytest.mark.parametrize(
+    "impostor, error",
+    [(True, "Boolean"), (1.0, "Non-string/integer"), (np.int64(1), "Non-string/integer")],
+)
+def test_transform_rejects_a_candidate_equal_in_value_to_an_existing_one(impostor, error):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{1}, {2}])], candidates=[1, 2])
+
+    with pytest.raises(TypeError, match=error):
+        profile.transform(ReplacesCandidates((impostor, 2)))
+
+
+class RenamesCandidateSet:
+    def __init__(self, old, new):
+        self.old = frozenset(old)
+        self.new = frozenset(new)
+
+    def transform_matrix(self, matrix, rng):
+        cand_sets = tuple(self.new if s == self.old else s for s in matrix.cand_sets)
+        return replace(matrix, cand_sets=cand_sets)
+
+
+@pytest.fixture
+def zero_weight_c_profile() -> RankProfile:
+    return RankProfile(
+        ballots=[
+            RankBallot(ranking=[{"A"}, {"B"}], weight=1),
+            RankBallot(ranking=[{"C"}], weight=0),
+        ],
+        candidates=["A", "B", "C"],
+    )
+
+
+@pytest.mark.parametrize(
+    "new_name, error", [("a:b", "':' found"), (-1, "Negative"), (" Q ", "surrounding whitespace")]
+)
+def test_transform_rejects_an_invalid_name_ranked_only_on_a_zero_weight_ballot(
+    zero_weight_c_profile, new_name, error
+):
+    with pytest.raises(ValueError, match=error):
+        zero_weight_c_profile.transform(RenamesCandidateSet({"C"}, {new_name}))
+
+
+class RenamesScoreColumn:
+    def __init__(self, old, new):
+        self.old = old
+        self.new = new
+
+    def transform_matrix(self, matrix, rng):
+        score_columns = tuple(self.new if c == self.old else c for c in matrix.score_columns)
+        return replace(matrix, score_columns=score_columns)
+
+
+@pytest.mark.parametrize(
+    "new_name, error", [("a:b", "':' found"), (-1, "Negative"), (" Q ", "surrounding whitespace")]
+)
+def test_transform_rejects_an_invalid_name_on_an_undeclared_score_column(
+    undeclared_column_profile, new_name, error
+):
+    with pytest.raises(ValueError, match=error):
+        undeclared_column_profile.transform(RenamesScoreColumn("Z", new_name))
 
 
 def test_transform_rejects_a_new_candidate_with_surrounding_whitespace():
