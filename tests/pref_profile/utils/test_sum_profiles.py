@@ -386,7 +386,7 @@ def test_score_sum_aligns_columns_and_uses_each_source_candidate_universe(
         }
     )
     source.index.name = "Ballot Index"
-    first = ScoreProfile(df=source, candidates=("A",))
+    first = ScoreProfile(df=source, candidates=("A", "B"))
     second = ScoreProfile(ballots=[ScoreBallot(scores={"B": 4, "A": 1})], candidates=("B", "A"))
 
     forbid_dataframe_conversion()
@@ -394,8 +394,8 @@ def test_score_sum_aligns_columns_and_uses_each_source_candidate_universe(
     combined = sum_profiles([first, second])
 
     assert combined.ballots == (
-        ScoreBallot(scores={"A": 2}, weight=0),
-        ScoreBallot(scores={"A": 3}),
+        ScoreBallot(scores={"A": 2, "B": 9}, weight=0),
+        ScoreBallot(scores={"A": 3, "B": 0}),
         ScoreBallot(scores={"A": 1, "B": 4}),
     )
 

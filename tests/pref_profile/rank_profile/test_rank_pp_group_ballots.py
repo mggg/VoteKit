@@ -156,7 +156,8 @@ def test_grouping_keeps_zero_weight_candidates_out_of_candidates_cast():
 
     grouped = profile.group_ballots()
 
-    assert grouped.candidates == grouped.candidates_cast == ("A",)
+    assert grouped.candidates == ("A", "B")
+    assert grouped.candidates_cast == ("A",)
     assert grouped.num_ballots == 2
     assert any(ballot.ranking == (frozenset({"B"}),) for ballot in grouped.ballots)
 

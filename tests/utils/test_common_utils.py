@@ -392,7 +392,7 @@ def test_positional_scoring_preserves_small_contributions(
 
 
 @pytest.mark.parametrize("exact", [False, True])
-def test_no_ties_scorer_skips_reserved_ids_and_undeclared_zero_weight_candidates(
+def test_no_ties_scorer_skips_reserved_ids_and_zero_weight_candidates(
     exact: bool,
     forbid_dataframe_conversion: None,
 ) -> None:
@@ -476,14 +476,14 @@ def test_mentions_large_profile_matches_ballot_reference():
 
 
 def test_mentions_zero_weight_ballots():
-    # Candidates appearing only on zero-weight ballots need not be declared.
+    # A is only on a zero-weight ballot, so it is a candidate with no mentions
     profile = RankProfile(
         ballots=(
             RankBallot(ranking=tuple(map(frozenset, [{"A"}])), weight=0),
             RankBallot(ranking=tuple(map(frozenset, [{"B"}])), weight=2),
         )
     )
-    correct = {"B": 2.0}
+    correct = {"B": 2.0, "A": 0.0}
 
     assert mentions(profile) == correct
 
@@ -593,7 +593,7 @@ def test_mentions_preserve_fraction_arithmetic_and_count_every_position(
         ],
         max_ranking_length=3,
     )
-    expected = {"A": float(2 * weight), 1: float(weight + Fraction(1, 7))}
+    expected = {"A": float(2 * weight), 1: float(weight + Fraction(1, 7)), "zero": 0.0}
 
     assert mentions(profile) == expected
 

@@ -22,23 +22,32 @@ def test_init():
 
 
 @pytest.mark.parametrize("undeclared_weight", [0, 1])
-def test_undeclared_ranked_candidates_require_zero_weight(undeclared_weight: int) -> None:
+def test_ranked_candidates_must_be_declared_at_any_ballot_weight(
+    undeclared_weight: int,
+) -> None:
+    ballots = [RankBallot(ranking=[{"A"}]), RankBallot(ranking=[{"X"}], weight=undeclared_weight)]
+
+    with pytest.raises(ProfileError, match="Candidate X found in ballot"):
+        RankProfile(ballots=ballots, candidates=["A"])
+
+
+def test_inferred_candidates_include_candidates_only_on_zero_weight_ballots() -> None:
     ballots = [
         RankBallot(ranking=[{"X"}], weight=0),
         RankBallot(ranking=[{"A"}]),
-        RankBallot(ranking=[{"X"}], weight=undeclared_weight),
+        RankBallot(ranking=[{"X"}], weight=0),
     ]
-    if undeclared_weight > 0:
-        with pytest.raises(ProfileError, match="Candidate X found in ballot"):
-            RankProfile(ballots=ballots, candidates=["A"])
-        return
+    profile = RankProfile(ballots=ballots)
 
-    profile = RankProfile(ballots=ballots, candidates=["A"])
-    assert profile.candidates == profile.candidates_cast == ("A",)
+    assert profile.candidates == ("X", "A")
+    assert profile.candidates_cast == ("A",)
     assert profile.ballots == tuple(ballots)
 
-    from_df = RankProfile(df=profile.to_df(), candidates=["A"], max_ranking_length=1)
+    from_df = RankProfile(df=profile.to_df(), candidates=["X", "A"], max_ranking_length=1)
     pd.testing.assert_frame_equal(profile.to_df(), from_df.to_df())
+
+    with pytest.raises(ValueError, match="outside the declared candidates"):
+        RankProfile(df=profile.to_df(), candidates=["A"], max_ranking_length=1)
 
 
 def test_unique_cands_validator():

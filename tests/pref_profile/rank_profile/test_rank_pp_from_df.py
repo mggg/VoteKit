@@ -94,7 +94,9 @@ def test_from_df_validation_errors():
         )
 
 
-@pytest.mark.parametrize("declared_candidates", [(" A ", " unused "), ("A", "unused"), ()])
+@pytest.mark.parametrize(
+    "declared_candidates", [(" A ", " B ", " unused "), ("A", "B", "unused"), ()]
+)
 def test_from_df_normalizes_candidate_identities_without_mutating_input(declared_candidates):
     source = (
         RankProfile(ballots=[RankBallot(ranking=[{"A"}]), RankBallot(weight=0, ranking=[{"B"}])])
@@ -106,7 +108,7 @@ def test_from_df_normalizes_candidate_identities_without_mutating_input(declared
 
     result = RankProfile(df=source, candidates=declared_candidates, max_ranking_length=1)
 
-    expected_candidates = ("A", "unused") if declared_candidates else ("A",)
+    expected_candidates = ("A", "B", "unused") if declared_candidates else ("A", "B")
 
     assert result.candidates == result._matrix.candidates == expected_candidates
     assert result.candidates_cast == ("A",)

@@ -39,8 +39,7 @@ class ScoreMatrix:
         score_columns (tuple[Candidate, ...]): Unique candidate name for each score column,
             in array order. Weight and Voter Set are reserved and cannot be score columns.
         candidates (tuple[Candidate, ...]): Profile candidate universe, which may include
-            candidates without score columns. An undeclared column may contain nonzero,
-            non-NaN scores only on zero-weight ballots.
+            candidates without score columns. It contains every score column regardless of scores.
     """
 
     voter_weight_data: ProfileVoterWeightData
@@ -113,12 +112,12 @@ class ScoreMatrix:
 
     def _validate_score_columns(self) -> None:
         """
-        Check score column names and candidate membership on positive-weight ballots.
+        Check score column names and that every score column is a declared candidate.
 
         Raises:
             TypeError: A column name is not a string or non-boolean integer.
-            ValueError: Column names are repeated or reserved, or an undeclared candidate has a
-                nonzero, non-NaN score on a positive-weight ballot.
+            ValueError: Column names are repeated or reserved, or a score column is not in
+                ``candidates``.
         """
         if any(
             not isinstance(candidate, (str, int)) or isinstance(candidate, bool)
@@ -130,20 +129,9 @@ class ScoreMatrix:
         if set(self.score_columns).intersection((WEIGHT_COLUMN, VOTER_SET_COLUMN)):
             raise ValueError("Score columns cannot use reserved weight or voter-set column names.")
 
-        candidates = set(self.candidates)
-        undeclared_columns = [
-            index
-            for index, candidate in enumerate(self.score_columns)
-            if candidate not in candidates
-        ]
+        undeclared_columns = set(self.score_columns) - set(self.candidates)
         if undeclared_columns:
-            # Profiles may retain candidates outside their universe on zero-weight ballots.
-            active_scores = self.scores[self.voter_weight_data.weights > 0][:, undeclared_columns]
-            if np.any(~np.isnan(active_scores) & (active_scores != 0)):
-                raise ValueError(
-                    "Scores on positive-weight ballots contain candidates outside "
-                    "the declared candidates."
-                )
+            raise ValueError("Scores contain candidates outside the declared candidates.")
 
     @classmethod
     def from_df(cls, df: pd.DataFrame, candidates: Sequence[Candidate]) -> Self:
@@ -233,8 +221,8 @@ class ScoreMatrix:
             row (int): Positional row index, with negative indices counted from the end.
 
         Returns:
-            dict[Candidate, float]: Fresh dictionary excluding NaNs and undeclared candidates.
-                An empty dictionary means the row has no scores for declared candidates.
+            dict[Candidate, float]: Fresh dictionary excluding NaNs. An empty dictionary means
+                the row has no scores for candidates.
 
         Raises:
             IndexError: The row is outside the matrix.
@@ -477,49 +465,33 @@ class ScoreMatrix:
 def _concatenate_score_matrices(
     matrices: Sequence[ScoreMatrix],
     candidates: tuple[Candidate, ...],
-    *,
-    keep_undeclared_columns: bool = False,
 ) -> ScoreMatrix:
     """
     Concatenate score rows, aligning columns to the combined candidate universe.
 
-    By default the output columns are ``candidates``, and columns outside a source's declared
-    candidate universe are excluded from that source's rows. With ``keep_undeclared_columns``, the
-    output columns are the union of the sources' score columns, in order of first appearance, so
-    undeclared columns are kept, with NaN (unscored) where a matrix lacks a column.
+    The output columns are ``candidates``, with NaN (unscored) where a matrix lacks a column.
 
     Args:
         matrices (Sequence[ScoreMatrix]): Nonempty sequence of matrices in source row order.
-        candidates (tuple[Candidate, ...]): Output column order and candidate universe unless
-            ``keep_undeclared_columns`` is True.
-        keep_undeclared_columns (bool, optional): Whether to keep every source's score columns,
-            undeclared ones included, rather than align the columns to ``candidates``. Defaults
-            to False.
+        candidates (tuple[Candidate, ...]): Output column order and candidate universe.
 
     Returns:
         ScoreMatrix: Owned combined arrays with reset labels.
     """
     data = _concatenate_voter_weight_data([matrix.voter_weight_data for matrix in matrices])
-    if keep_undeclared_columns:
-        score_columns = tuple(
-            dict.fromkeys(cand for matrix in matrices for cand in matrix.score_columns)
-        )
-    else:
-        score_columns = candidates
-    scores = np.full((len(data), len(score_columns)), np.nan)
-    candidate_columns = {candidate: column for column, candidate in enumerate(score_columns)}
+    scores = np.full((len(data), len(candidates)), np.nan)
+    candidate_columns = {candidate: column for column, candidate in enumerate(candidates)}
 
     offset = 0
     for matrix in matrices:
         end = offset + len(matrix)
         for column, candidate in enumerate(matrix.score_columns):
-            if keep_undeclared_columns or candidate in matrix.candidates:
-                scores[offset:end, candidate_columns[candidate]] = matrix.scores[:, column]
+            scores[offset:end, candidate_columns[candidate]] = matrix.scores[:, column]
         offset = end
 
     return ScoreMatrix(
         voter_weight_data=data,
         scores=scores,
-        score_columns=score_columns,
+        score_columns=candidates,
         candidates=candidates,
     )
