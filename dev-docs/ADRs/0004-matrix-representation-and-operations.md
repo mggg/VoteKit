@@ -33,9 +33,10 @@ without retaining NaN payload bits or original pandas dtypes. Weights follow the
 in [ADR 0005](0005-profile-numeric-contracts.md).
 
 Although stored column order may differ from declared candidate order, `get_scores`, score bounds,
-and score totals interpret rows within the declared universe and order. Storage may also retain
-undeclared candidates on zero-weight rows. In both cases, internal indexing preserves the identity
-of string and non-boolean integer labels.
+and score totals interpret rows within the declared universe and order. Every score column and 
+candidate set from rankings must be a declared candidate. Unused table entries may contain
+undeclared candidates, since no ranking decodes them. Internal indexing preserves the identity of
+string and non-boolean integer labels.
 
 Grouping, concatenation, weight replacement, and built-in storage transformations belong to the
 matrix classes. Shared ballot data owns weight validation, voter unions, and row alignment.
