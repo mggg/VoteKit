@@ -873,14 +873,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
                 " transform."
             )
 
-        # validate candidates on zero-weight ballots and candidates added by profile_transform
-        ranked_cands = [
-            cand
-            for cand_set_id in np.unique(transformed_matrix.rankings)
-            if cand_set_id >= 0
-            for cand in transformed_matrix.get_cand_set_from_id(cand_set_id)
-        ]
-        cands_to_check = (*transformed_matrix.candidates, *ranked_cands)
+        # validate candidates on zero-weight ballots and candidates added by profile_transform.
+        table_cands = [cand for cand_set in transformed_matrix.cand_sets[2:] for cand in cand_set]
+        cands_to_check = (*transformed_matrix.candidates, *table_cands)
         _validate_candidate_names(cands_to_check, "the candidates added by profile_transform")
         for cand in cands_to_check:
             if _normalize_candidate_name(cand) != cand:
