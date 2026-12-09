@@ -211,16 +211,47 @@ def test_relabel_candidates_rejects_an_undeclared_candidate():
 def test_relabel_candidates_rejects_mapping_to_the_padding_symbol():
     profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
 
-    with pytest.raises(ValueError, match="cannot map a candidate to '~'"):
+    with pytest.raises(ValueError, match="'~' found in RelabelCandidates mapping values"):
         profile.transform(RelabelCandidates({"A": "~"}))
 
 
-@pytest.mark.parametrize("new_cand", [True, frozenset({"B", "C"}), 1.5])
-def test_relabel_candidates_rejects_mapping_to_a_non_candidate(new_cand):
+@pytest.mark.parametrize(
+    "new_cand, error",
+    [(True, "Boolean"), (frozenset({"B", "C"}), "Non-string/integer"), (1.5, "Non-string/integer")],
+)
+def test_relabel_candidates_rejects_mapping_to_a_non_candidate(new_cand, error):
     profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
 
-    with pytest.raises(TypeError, match="string or integer candidate names"):
+    with pytest.raises(TypeError, match=f"{error} candidate.* in RelabelCandidates mapping values"):
         profile.transform(RelabelCandidates({"A": new_cand}))
+
+
+@pytest.mark.parametrize(
+    "orig_cand, error",
+    [
+        (True, "Boolean"),
+        (1.0, "Non-string/integer"),
+        (frozenset({"B", "C"}), "Non-string/integer"),
+        (None, "Non-string/integer"),
+    ],
+)
+def test_relabel_candidates_rejects_mapping_from_a_non_candidate(orig_cand, error):
+    with pytest.raises(TypeError, match=f"{error} candidate.* in RelabelCandidates mapping keys"):
+        RelabelCandidates({orig_cand: "D"})
+
+
+def test_relabel_candidates_does_not_mistake_a_boolean_key_for_an_integer_candidate():
+    # True == 1, so an unchecked True key would relabel the candidate 1
+    profile = RankProfile(ballots=[RankBallot(ranking=[{1}, {"B"}])])
+
+    with pytest.raises(TypeError, match="Boolean candidate.* in RelabelCandidates mapping keys"):
+        profile.transform(RelabelCandidates({True: "D"}))
+
+
+@pytest.mark.parametrize("orig_cand, error", [("~", "'~'"), ("a:b", "':' found"), (-1, "Negative")])
+def test_relabel_candidates_rejects_an_invalid_key_at_construction(orig_cand, error):
+    with pytest.raises(ValueError, match=error):
+        RelabelCandidates({orig_cand: "D"})
 
 
 def test_adjacent_swap_only_swaps_neighbors():
@@ -381,7 +412,7 @@ def test_relabel_candidates_strips_whitespace_from_the_mapping():
 
 
 def test_relabel_candidates_rejects_mapping_to_the_padding_symbol_at_construction():
-    with pytest.raises(ValueError, match="cannot map a candidate to '~'"):
+    with pytest.raises(ValueError, match="'~' found in RelabelCandidates mapping values"):
         RelabelCandidates({"A": "~"})
 
 

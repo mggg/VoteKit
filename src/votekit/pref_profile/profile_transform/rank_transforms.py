@@ -46,9 +46,9 @@ class RelabelCandidates:
         mapping (Mapping[Candidate, Candidate]): Candidate relabeling dictionary.
 
     Raises:
-        TypeError: A value of ``mapping`` is not a string or a non-boolean integer.
-        ValueError: A value of ``mapping`` is "~", which marks unranked positions, or is not a
-            valid candidate name.
+        TypeError: A key or value of ``mapping`` is not a string or a non-boolean integer.
+        ValueError: A key or value of ``mapping`` is not a valid candidate name, such as "~",
+            which marks unranked positions.
         ValueError: A key of ``mapping`` is not one of the profile's candidates, when the
             transform is applied.
     """
@@ -56,22 +56,12 @@ class RelabelCandidates:
     mapping: Mapping[Candidate, Candidate]
 
     def __post_init__(self) -> None:
-        mapping = dict(self.mapping)
-        for new_cand in mapping.values():
-            if not isinstance(new_cand, (str, int)) or isinstance(new_cand, bool):
-                raise TypeError(
-                    "RelabelCandidates must map to string or integer candidate names, received"
-                    f" {new_cand!r}."
-                )
-
         normalized_mapping = {
             _normalize_candidate_name(orig_cand): _normalize_candidate_name(new_cand)
-            for orig_cand, new_cand in mapping.items()
+            for orig_cand, new_cand in dict(self.mapping).items()
         }
-        if "~" in normalized_mapping.values():
-            raise ValueError(
-                "RelabelCandidates cannot map a candidate to '~', which marks unranked positions."
-            )
+
+        _validate_candidate_names(normalized_mapping.keys(), "RelabelCandidates mapping keys")
         _validate_candidate_names(normalized_mapping.values(), "RelabelCandidates mapping values")
         object.__setattr__(self, "mapping", normalized_mapping)
 
