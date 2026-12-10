@@ -189,8 +189,8 @@ def _validate_scores(returned_scores: Any, matrix: ScoreMatrix, scores_idx: int)
         NDArray: The scores as a 1D array.
 
     Raises:
-        TransformContractError: The scores are not a 1D array or sequence with one non-negative
-            number per score column.
+        TransformContractError: The scores are not a 1D array or sequence with one non-negative,
+            non-NaN number per score column.
     """
     if not isinstance(returned_scores, (np.ndarray, Sequence)):
         raise TransformContractError(
@@ -219,6 +219,11 @@ def _validate_scores(returned_scores: Any, matrix: ScoreMatrix, scores_idx: int)
     if np.any(scores < 0):
         raise TransformContractError(
             "row_transform_fn returned a negative score."
+            f" Returned {returned_scores} for the ballot {matrix.get_scores(scores_idx)}."
+        )
+    if np.isnan(scores).any():
+        raise TransformContractError(
+            "row_transform_fn returned a NaN score. Use 0 for an unscored candidate."
             f" Returned {returned_scores} for the ballot {matrix.get_scores(scores_idx)}."
         )
     return scores

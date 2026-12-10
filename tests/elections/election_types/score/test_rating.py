@@ -139,9 +139,8 @@ def test_validate_profile():
         profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": -3})])
         Rating(profile, n_seats=1, per_candidate_limit=2)
 
-    with pytest.raises(TypeError, match="All ballots must have score dictionary."):
-        profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 1})])
-        Rating(profile, n_seats=1, per_candidate_limit=2)
+    profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 1})])
+    assert Rating(profile, n_seats=1, per_candidate_limit=2).get_elected() == (frozenset({"A"}),)
 
     with pytest.raises(ValueError, match="Not enough candidates received votes to be elected."):
         Rating(ScoreProfile(candidates=["A"]), n_seats=1)

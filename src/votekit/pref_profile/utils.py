@@ -470,13 +470,11 @@ def convert_rank_profile_to_score_profile_via_score_vector(
         candidate = next(iter(candidate_set))
         score_columns_by_set[set_id - EMPTY_SET_ID] = candidate_columns[candidate]
 
-    scores = np.full((len(matrix), len(rank_profile.candidates)), np.nan)
+    scores = np.zeros((len(matrix), len(rank_profile.candidates)))
     for position, set_ids in enumerate(matrix.rankings.T):
         columns = score_columns_by_set[set_ids - EMPTY_SET_ID]
         rows = np.flatnonzero(columns >= 0)
-        scores[rows, columns[rows]] = (
-            score_vector[position] if score_vector[position] > 0 else np.nan
-        )
+        scores[rows, columns[rows]] = score_vector[position]
 
     data = matrix.voter_weight_data.with_weights(matrix.voter_weight_data.weights.astype(float))
     return ScoreProfile._from_matrix(
@@ -849,17 +847,14 @@ def _subtract_score_profiles(
         subtracted_profile._matrix, base_matrix.voter_weight_data.weight_kind
     )
 
-    # Concatenation aligns score columns by candidate, leaving unscored entries as NaN, which
-    # grouping treats as equal.
-    comparison_matrices = [
-        replace(matrix, candidates=matrix.score_columns) for matrix in (base_matrix, other_matrix)
-    ]
     candidates = tuple(
         sort_candidates_pseudo_lexicographically(
             set(base_matrix.score_columns).union(other_matrix.score_columns)
         )
     )
-    combined = _concatenate_score_matrices(comparison_matrices, candidates, candidates)
+    # Concatenation aligns score columns by candidate, leaving unscored entries as 0, which
+    # grouping treats as equal.
+    combined = _concatenate_score_matrices([base_matrix, other_matrix], candidates, candidates)
     first_rows, group_ids = combined._group_score_rows()
 
     rows, data = _subtract_grouped_weights(

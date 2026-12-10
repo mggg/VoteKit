@@ -40,9 +40,9 @@ def name_cumulative_profile_generator(
     Each voter distributes ``total_points`` independent choices among candidates according to
     their bloc's combined preference interval. A candidate's score is the number of times they are
     chosen, so scores follow a multinomial distribution and sum to ``total_points`` per voter.
-    Candidates receiving no points are unscored, matching ScoreBallot construction. Every profile
-    retains the full configured candidate universe in configuration order, with surrounding
-    whitespace stripped from string names.
+    Candidates receiving no points have a score of 0. Every profile retains the full configured
+    candidate universe in configuration order, with surrounding whitespace stripped from string
+    names.
 
     Args:
         config (BlocSlateConfig): Configuration object containing all necessary parameters for
@@ -84,9 +84,9 @@ def name_cumulative_ballot_generator_by_bloc(
     Each voter distributes ``total_points`` independent choices among candidates according to
     their bloc's combined preference interval. A candidate's score is the number of times they are
     chosen, so scores follow a multinomial distribution and sum to ``total_points`` per voter.
-    Candidates receiving no points are unscored, matching ScoreBallot construction. Every profile
-    retains the full configured candidate universe in configuration order, with surrounding
-    whitespace stripped from string names.
+    Candidates receiving no points have a score of 0. Every profile retains the full configured
+    candidate universe in configuration order, with surrounding whitespace stripped from string
+    names.
 
     Args:
         config (BlocSlateConfig): Configuration object containing all necessary parameters for
@@ -134,9 +134,8 @@ def _sample_cumulative_scores(
     Sample multinomial scores into consecutive bloc rows in configuration candidate order.
 
     Each count row contains the points assigned to one voter. Sampling in batches bounds the
-    temporary integer arrays while the output owns one float64 score array for all voters. Counts
-    of zero become NaN to preserve the unscored entries produced by ScoreBallot. Bloc slices let
-    both public entry points use the same samples without constructing interim profiles.
+    temporary integer arrays while the output owns one float64 score array for all voters. Bloc
+    slices let both public entry points use the same samples without constructing interim profiles.
 
     Args:
         config (BlocSlateConfig): Validated bloc proportions and candidate preferences.
@@ -159,8 +158,6 @@ def _sample_cumulative_scores(
         for start in range(rows.start, rows.stop, BATCH_SIZE):
             stop = min(start + BATCH_SIZE, rows.stop)
             scores[start:stop] = rng.multinomial(total_points, probabilities, size=stop - start)
-            batch_scores = scores[start:stop]
-            batch_scores[batch_scores == 0] = np.nan
 
     return scores, bloc_rows
 
@@ -184,8 +181,8 @@ def _build_cumulative_profile(
     Grouping uses the matrix's score-row semantics and first-appearance order.
 
     Args:
-        scores (NDArray[np.float64]): Sampled scores in candidate order, with NaN for unscored
-            entries. Read without modification.
+        scores (NDArray[np.float64]): Sampled scores in candidate order, with 0 for candidates
+            receiving no points. Read without modification.
         candidates (tuple[Candidate, ...]): Full configuration candidate universe in column order.
         group_ballots (bool): Whether to combine equal score rows before wrapping the matrix.
 

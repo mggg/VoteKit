@@ -57,7 +57,7 @@ def test_cumulative_constructs_matrices_with_the_same_multinomial_samples(
     assert combined.num_ballots == n_voters
     assert combined.candidates == candidates
     assert grouped.ballots == combined.group_ballots().ballots
-    np.testing.assert_array_equal(np.nansum(combined._matrix.scores, axis=1), 5)
+    np.testing.assert_array_equal(combined._matrix.scores.sum(axis=1), 5)
     np.testing.assert_array_equal(
         combined._matrix.scores,
         np.concatenate([profile._matrix.scores for profile in expected.values()]),
@@ -92,7 +92,7 @@ def test_cumulative_retains_unscored_candidates_and_normalizes_names():
     assert profile.candidates_cast == ("A",)
     assert profile.num_ballots == 1
     assert profile.total_ballot_wt == 13
-    np.testing.assert_array_equal(profile._matrix.scores, [[2.0, np.nan, np.nan]])
+    np.testing.assert_array_equal(profile._matrix.scores, [[2.0, 0.0, 0.0]])
     assert profile.ballots == (ScoreBallot(scores={"A": 2.0}, weight=13),)
     assert tuple(config.candidates) == (" A ", 7, " B ")
 

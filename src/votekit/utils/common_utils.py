@@ -872,9 +872,8 @@ def score_profile_from_ballot_scores(
     """
     Score the candidates based on the ``scores`` parameter of the ballots.
 
-    Explicit zero scores remain distinct from missing scores and contribute zero to the totals.
-    A ballot with no scores raises TypeError. Passing ``include_zero_score=False`` when
-    constructing a ScoreBallot omits its zero scores, so a zero-only ballot then has no scores.
+    A candidate the ballot does not score is treated as scored 0. A ballot with no scores
+    contributes nothing to the totals.
 
     Each score is multiplied by its ballot weight and converted to float before math.fsum
     accumulates the contributions for each candidate. No decimal rounding is applied.
@@ -893,11 +892,8 @@ def score_profile_from_ballot_scores(
     if not isinstance(profile, ScoreProfile):
         raise TypeError("Profile must be of type ScoreProfile.")
     for ballot in profile.ballots:
-        if ballot.scores is None:
-            raise TypeError(f"Ballot {ballot} has no scores.")
-        else:
-            for c, score in ballot.scores.items():
-                contributions[c].append(float(score * ballot.weight))
+        for c, score in (ballot.scores or {}).items():
+            contributions[c].append(float(score * ballot.weight))
 
     return _sum_candidate_score_contributions(contributions)
 

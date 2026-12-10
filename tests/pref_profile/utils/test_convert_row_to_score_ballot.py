@@ -13,7 +13,7 @@ def test_convert_row_to_score_ballot():
                 "A": 1,
                 "B": 2.1,
                 "zero": 0.0,
-                "CD": pd.NA,
+                "CD": 0.0,
             }
         ),
         candidates=("A", "B", "CD", "zero"),
@@ -21,7 +21,7 @@ def test_convert_row_to_score_ballot():
 
     assert isinstance(b, ScoreBallot)
     assert b.weight == 2
-    assert b.scores == {"A": 1, "B": 2.1, "zero": 0.0}
+    assert b.scores == {"A": 1, "B": 2.1}
     assert b.voter_set == {"Chris"}
 
     b = convert_row_to_score_ballot(
@@ -29,9 +29,9 @@ def test_convert_row_to_score_ballot():
             {
                 "Weight": 2,
                 "Voter Set": {"Chris"},
-                "A": pd.NA,
-                "B": pd.NA,
-                "CD": pd.NA,
+                "A": 0.0,
+                "B": 0.0,
+                "CD": 0.0,
             }
         ),
         candidates=("A", "B", "CD"),

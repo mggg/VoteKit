@@ -95,7 +95,7 @@ class JitterScores:
             if np.any(declared_scores > self.max_score):
                 raise ValueError(
                     f"max_score {self.max_score} is below max score given in the matrix,"
-                    f" {np.nanmax(declared_scores)}. Set max_score to at least the profile's"
+                    f" {np.max(declared_scores)}. Set max_score to at least the profile's"
                     " highest score."
                 )
 
@@ -132,9 +132,9 @@ class ShuffleScores:
     """
     ProfileTransform class to randomly shuffle each voter's scores among the declared candidates.
 
-    Each voter's scores for the declared candidates, including 0 and unscored (NaN), are permuted
-    at random, so a candidate can only receive a score already on that ballot. Undeclared score
-    columns are never shuffled.
+    Each voter's scores for the declared candidates, including zeros, are permuted at random, so a
+    candidate can only receive a score already on that ballot. An unscored candidate has a score
+    of 0, so it can receive another candidate's score.
 
     Use with ``transform``, whose ``per_voter_probability`` selects the voters to shuffle. Each
     voter is shuffled independently, so rows are split into one row per unit of weight. A

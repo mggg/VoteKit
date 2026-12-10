@@ -395,7 +395,7 @@ def test_score_sum_aligns_columns_and_uses_each_source_candidate_universe(
 
     assert combined.ballots == (
         ScoreBallot(scores={"A": 2, "B": 9}, weight=0),
-        ScoreBallot(scores={"A": 3, "B": 0}),
+        ScoreBallot(scores={"A": 3}),
         ScoreBallot(scores={"A": 1, "B": 4}),
     )
 

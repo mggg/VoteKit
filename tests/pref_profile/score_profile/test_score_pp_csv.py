@@ -243,7 +243,7 @@ def test_csv_to_string_round_trip(tmp_path):
     out = tmp_path / "round_trip.csv"
     out.write_text(csv_str, encoding="utf-8")
     read_profile = ScoreProfile.from_csv(str(out))
-    assert read_profile.get_ballot(0).scores == {"A": 2.0, "B": 1.0, "C": 0.0}
+    assert read_profile.get_ballot(0).scores == {"A": 2.0, "B": 1.0}
     assert read_profile.get_ballot(1).scores == {"B": 3.0, "C": 1.0}
     assert profile == read_profile
 

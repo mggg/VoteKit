@@ -276,7 +276,7 @@ def test_transform_adds_a_new_score_column_and_its_candidate():
     df = profile.transform(ScoresC(), 0.5, rng=0).to_df()
 
     assert list(df.columns[:3]) == ["A", "B", "C"]
-    assert df["C"].isna().tolist() == [True, False]
+    assert df["C"].tolist() == [0.0, 3.0]
     assert profile.transform(ScoresC()).candidates == ("A", "B", "C")
 
 
@@ -594,23 +594,25 @@ def test_score_function_casts_an_unscored_candidate(unscored_column_profile):
     assert transformed.to_df()["Z"].tolist() == [5.0]
 
 
-def test_score_function_may_leave_a_column_at_zero_or_unscored(
-    unscored_column_profile,
-):
-    def set_z_to(value):
-        def transform(scores, rng):
-            scores[2] = value
-            return scores
+def test_score_function_may_leave_a_column_at_zero(unscored_column_profile):
+    def set_z_to_zero(scores, rng):
+        scores[2] = 0.0
+        return scores
 
-        return transform
-
-    zeroed = unscored_column_profile.map(set_z_to(0.0))
-    unscored = unscored_column_profile.map(set_z_to(np.nan))
+    zeroed = unscored_column_profile.map(set_z_to_zero)
 
     assert zeroed.to_df()["Z"].tolist() == [0.0]
     assert zeroed.candidates == ("A", "B", "Z")
     assert "Z" not in zeroed.candidates_cast
-    assert unscored.to_df()["Z"].isna().all()
+
+
+def test_score_function_rejects_a_nan_score(unscored_column_profile):
+    def set_z_to_nan(scores, rng):
+        scores[2] = np.nan
+        return scores
+
+    with pytest.raises(TransformContractError, match="returned a NaN score"):
+        unscored_column_profile.map(set_z_to_nan)
 
 
 def test_default_probability_maps_every_voter(rank_profile):

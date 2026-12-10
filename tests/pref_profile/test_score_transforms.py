@@ -15,7 +15,7 @@ def test_jitter_without_a_type_moves_exactly_one_score_by_the_max_step():
     transformed = profile.transform(JitterScores(jitter_type=None), rng=0)
 
     scores = [ballot.scores for ballot in transformed.ballots]
-    expected = [{"A": 3, "B": 1}, {"A": 1, "B": 1}, {"A": 2, "B": 2}, {"A": 2, "B": 0}]
+    expected = [{"A": 3, "B": 1}, {"A": 1, "B": 1}, {"A": 2, "B": 2}, {"A": 2}]
     assert len(scores) == len(expected)
     assert all(score in scores for score in expected)
 
@@ -85,8 +85,8 @@ def test_jitter_draws_each_voters_step_independently():
     assert one_ballot < 20
 
 
-def test_jitter_keeps_an_unscored_candidate_unscored_and_stops_at_zero():
-    # A is unscored and B scores 0, so A never changes and B can only move up
+def test_jitter_moves_an_unscored_candidate_up_and_stops_at_zero():
+    # An unscored candidate has 0, so A and B can each move up but not down
     profile = ScoreProfile(
         ballots=[ScoreBallot(scores={"B": 0}, weight=200)], candidates=["A", "B"]
     )
@@ -94,7 +94,7 @@ def test_jitter_keeps_an_unscored_candidate_unscored_and_stops_at_zero():
     transformed = profile.transform(JitterScores(), rng=0)
 
     scores = [ballot.scores for ballot in transformed.ballots]
-    expected = [{"B": 0}, {"B": 1}]
+    expected = [None, {"A": 1}, {"B": 1}]
     assert len(scores) == len(expected)
     assert all(score in scores for score in expected)
 
@@ -227,7 +227,7 @@ def test_shuffle_moves_unscored_candidates_scores_if_declared():
 
     b_scored = shuffled.loc[shuffled["B"] == 2, "Weight"].sum()
     assert b_scored / 600 == pytest.approx(1 / 2, abs=0.06)
-    assert (shuffled["A"].isna() == (shuffled["B"] == 2)).all()
+    assert ((shuffled["A"] == 0) == (shuffled["B"] == 2)).all()
 
 
 def test_shuffle_makes_a_declared_candidate_with_only_zero_scores_cast():

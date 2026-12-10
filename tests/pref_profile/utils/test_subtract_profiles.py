@@ -191,7 +191,7 @@ def test_subtract_score_profiles_matches_unscored_candidates():
     assert weights == {(("A", 2),): 2, (("A", 2), ("B", 1)): 1}
 
 
-def test_subtract_score_profiles_zero_score_does_not_match_unscored_candidate():
+def test_subtract_score_profiles_zero_score_matches_unscored_candidate():
     base_profile = ScoreProfile(
         ballots=[
             ScoreBallot(scores={"A": 2}, weight=3),
@@ -209,7 +209,7 @@ def test_subtract_score_profiles_zero_score_does_not_match_unscored_candidate():
     for ballot in result.ballots:
         assert ballot.scores is not None
         weights[tuple(sorted(ballot.scores.items()))] = ballot.weight
-    assert weights == {(("A", 2),): 3, (("A", 2), ("B", 1)): 1}
+    assert weights == {(("A", 2),): 2, (("A", 2), ("B", 1)): 1}
     assert result.candidates == base_profile.candidates
 
 
@@ -328,7 +328,7 @@ def test_subtract_profiles_from_empty_profile_keeps_weight_type(profile_type, ba
     assert empty_result._matrix.voter_weight_data.weight_kind is WeightKind.FRACTION
 
 
-def test_subtract_score_profiles_with_zero_score_undeclared_candidate_does_not_match():
+def test_subtract_score_profiles_with_zero_score_undeclared_candidate_matches():
     base_profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1}, weight=3)])
 
     subtracted_df = pd.DataFrame(
@@ -338,10 +338,10 @@ def test_subtract_score_profiles_with_zero_score_undeclared_candidate_does_not_m
 
     subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
     result = base_profile - subtracted_profile
-    assert result.total_ballot_wt == 3
+    assert result.total_ballot_wt == 2
 
 
-def test_subtract_score_profiles_with_zero_score_undeclared_candidate_list_does_not_match():
+def test_subtract_score_profiles_with_zero_score_undeclared_candidate_list_matches():
     base_profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1}, weight=3)])
 
     subtracted_df = pd.DataFrame(
@@ -351,10 +351,10 @@ def test_subtract_score_profiles_with_zero_score_undeclared_candidate_list_does_
     subtracted_df.index.name = "Ballot Index"
     subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
     result = subtract_profiles(base_profile, [subtracted_profile])
-    assert result.total_ballot_wt == 3
+    assert result.total_ballot_wt == 2
 
 
-def test_subtract_score_profiles_zero_score_undeclared_candidate_and_empty_profile_does_not_match():
+def test_subtract_score_profiles_zero_score_undeclared_candidate_and_empty_profile_matches():
     base_profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1}, weight=3)])
 
     subtracted_df = pd.DataFrame(
@@ -364,4 +364,4 @@ def test_subtract_score_profiles_zero_score_undeclared_candidate_and_empty_profi
     subtracted_df.index.name = "Ballot Index"
     subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
     result = subtract_profiles(base_profile, [subtracted_profile, ScoreProfile()])
-    assert result.total_ballot_wt == 3
+    assert result.total_ballot_wt == 2

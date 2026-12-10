@@ -23,19 +23,45 @@ def test_include_zero_score_controls_retention(ballot_type, include_zero_score):
     assert scores == {" A ": 3, " B ": 0, 2: -0.0}
 
 
-@pytest.mark.parametrize("scores", [None, {}, {"A": 0}])
-def test_default_preserves_empty_and_all_zero_scores(scores):
-    ballot = ScoreBallot(scores=scores)
+@pytest.mark.parametrize("include_zero_score", [False, True])
+def test_nan_score_is_read_as_zero(include_zero_score):
+    ballot = ScoreBallot(scores={"A": 1, "B": float("nan")}, include_zero_score=include_zero_score)
 
-    assert ballot.scores == scores
+    assert ballot.scores == ({"A": 1.0, "B": 0.0} if include_zero_score else {"A": 1.0})
 
 
-def test_explicit_zero_score_is_distinct_from_unscored_candidate():
-    scored = ScoreBallot(scores={"A": 1, "B": 0})
+@pytest.mark.parametrize("include_zero_score", [False, True])
+@pytest.mark.parametrize("scores", [None, {}])
+def test_empty_scores_are_none(scores, include_zero_score):
+    ballot = ScoreBallot(scores=scores, include_zero_score=include_zero_score)
+
+    assert ballot.scores is None
+    assert ballot == ScoreBallot()
+
+
+def test_all_zero_scores_are_none_by_default():
+    ballot = ScoreBallot(scores={"A": 0})
+
+    assert ballot.scores is None
+    assert ballot == ScoreBallot()
+    assert ScoreBallot(scores={"A": 0}, include_zero_score=True).scores == {"A": 0.0}
+
+
+def test_default_zero_score_is_omitted_and_matches_unscored_candidate():
+    zeroed = ScoreBallot(scores={"A": 1, "B": 0})
     unscored = ScoreBallot(scores={"A": 1})
 
-    assert scored != unscored
-    assert len({scored, unscored}) == 2
+    assert zeroed.scores == {"A": 1.0}
+    assert zeroed == unscored
+    assert len({zeroed, unscored}) == 1
+
+
+def test_kept_zero_score_is_distinct_from_unscored_candidate():
+    kept = ScoreBallot(scores={"A": 1, "B": 0}, include_zero_score=True)
+    unscored = ScoreBallot(scores={"A": 1})
+
+    assert kept != unscored
+    assert len({kept, unscored}) == 2
 
 
 def test_ballot_init():
@@ -52,7 +78,7 @@ def test_init_from_parent_class():
 
     assert isinstance(b.scores, dict)
     assert isinstance(b.scores["A"], float)
-    assert b.scores == {"A": 3.0, "B": 0.0}
+    assert b.scores == {"A": 3.0}
 
     assert isinstance(b.weight, float)
     assert b.weight == 2.0

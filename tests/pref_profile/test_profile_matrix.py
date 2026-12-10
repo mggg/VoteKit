@@ -383,8 +383,8 @@ def test_score_matrix_constructor_owns_scores():
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_score_matrix_constructor_canonicalizes_zeros_without_mutating_input(dtype):
-    scores = np.array([[-0.0, 0.0, np.nan, 1.5]], dtype=dtype)
-    candidates = ("A", "B", "C", "D")
+    scores = np.array([[-0.0, 0.0, 1.5]], dtype=dtype)
+    candidates = ("A", "B", "C")
     matrix = ScoreMatrix(_make_voter_weight_data(), scores, candidates, candidates)
 
     np.testing.assert_array_equal(matrix.scores, scores)
@@ -599,7 +599,7 @@ def test_rank_matrix_constructor_preserves_reserved_ids_ties_and_mixed_candidate
 def test_score_matrix_constructor_preserves_column_order_and_unscored_values():
     matrix = ScoreMatrix(
         voter_weight_data=_make_voter_weight_data(),
-        scores=np.array([[2.0, np.nan]]),
+        scores=np.array([[2.0, 0.0]]),
         score_columns=("1", 1),
         candidates=(1, "1", "unscored"),
     )
@@ -608,7 +608,7 @@ def test_score_matrix_constructor_preserves_column_order_and_unscored_values():
 
     assert exported.columns.tolist() == ["1", 1, "Voter Set", "Weight"]
     assert exported["1"].iloc[0] == 2.0
-    assert np.isnan(exported[1].iloc[0])
+    assert exported[1].iloc[0] == 0.0
     assert matrix.candidates == (1, "1", "unscored")
 
 
@@ -840,28 +840,33 @@ def test_score_matrix_constructor_owns_metadata_and_to_df_returns_writable_score
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_score_matrix_constructor_preserves_floating_score_values(dtype):
-    scores = np.array([[np.nan, 0.0, 1.0, np.inf, 2.0]], dtype=dtype)
-    candidates = ("A", "B", "C", "D", "E")
+    scores = np.array([[0.0, 1.0, np.inf, 2.0]], dtype=dtype)
+    candidates = ("A", "B", "C", "D")
     matrix = ScoreMatrix(_make_voter_weight_data(), scores, candidates, candidates)
 
     assert matrix.scores.dtype == dtype
     np.testing.assert_array_equal(matrix.scores, scores)
 
 
+@pytest.mark.parametrize("weight", [0.0, 1.0])
+def test_score_matrix_constructor_rejects_nan_scores(weight: float):
+    data = ProfileVoterWeightData(np.array([weight]), None, WeightKind.FLOAT)
+
+    with pytest.raises(ValueError, match="Scores cannot be NaN"):
+        ScoreMatrix(data, np.array([[1.0, np.nan]]), ("A", "B"), ("A", "B"))
+
+
 def test_score_matrix_constructor_rejects_undeclared_candidates_on_zero_weight_ballots():
     data = ProfileVoterWeightData(np.array([1.0, 0.0]), None, WeightKind.FLOAT)
-    scores = np.array([[1.0, np.nan], [np.nan, 2.0]])
+    scores = np.array([[1.0, 0.0], [0.0, 2.0]])
 
     with pytest.raises(ValueError, match="outside the declared candidates"):
         ScoreMatrix(data, scores, ("A", "B"), ("A",))
 
 
-@pytest.mark.parametrize("score", [0.0, np.nan])
-def test_score_matrix_constructor_rejects_an_undeclared_column_scored_zero_or_unscored(
-    score: float,
-):
+def test_score_matrix_constructor_rejects_an_undeclared_column_scored_zero():
     with pytest.raises(ValueError, match="outside the declared candidates"):
-        ScoreMatrix(_make_voter_weight_data(), np.array([[score]]), ("B",), ("A",))
+        ScoreMatrix(_make_voter_weight_data(), np.array([[0.0]]), ("B",), ("A",))
 
 
 @pytest.mark.parametrize("score", [-1.0, -np.inf])
@@ -924,7 +929,7 @@ def test_selected_rows_to_df_matches_full_dataframe_and_owns_storage(
             ("A",),
         )
     else:
-        matrix = ScoreMatrix(data, np.array([[0.0], [np.nan]]), ("A",), ("A",))
+        matrix = ScoreMatrix(data, np.array([[0.0], [1.0]]), ("A",), ("A",))
 
     before = matrix.to_df()
     selected = matrix.to_df(rows=np.array(rows, dtype=np.intp))
@@ -1363,9 +1368,9 @@ def test_rank_matrix_where_rejects_candidate_sets_instead_of_ids(rank_matrix):
         rank_matrix.where(np.array([frozenset({"A"}), END_OF_RANKING_SET], dtype=object))
 
 
-def test_score_matrix_where_matches_nan_to_nan_and_not_to_zero(score_matrix):
-    assert score_matrix.where(np.array([1.0, np.nan])).tolist() == [0]
-    assert score_matrix.where(np.array([1.0, 0.0])).tolist() == [1]
+def test_score_matrix_where_matches_unscored_and_zero_alike(score_matrix):
+    assert score_matrix.where(np.array([1.0, 0.0])).tolist() == [0, 1]
+    assert score_matrix.where(np.array([1.0, 1.0])).tolist() == []
 
 
 def test_score_matrix_apply_mask_keeps_rows_and_their_labels(score_matrix):
@@ -1377,11 +1382,8 @@ def test_score_matrix_apply_mask_keeps_rows_and_their_labels(score_matrix):
 
 
 @pytest.mark.parametrize("fraction_weights", [False, True])
-def test_score_matrix_grouping_canonicalizes_nan_keys_but_preserves_source_scores(fraction_weights):
-    nan_values = np.array([0x7FF8000000000001, 0xFFF8000000000002], dtype=np.uint64).view(
-        np.float64
-    )
-    scores = np.array([[nan_values[0], -0.0], [1.0, 2.0], [nan_values[1], 0.0], [0.0, 0.0]])
+def test_score_matrix_grouping_merges_signed_zeros_and_preserves_source_scores(fraction_weights):
+    scores = np.array([[0.0, -0.0], [1.0, 2.0], [-0.0, 0.0], [3.0, 0.0]])
     weights = np.array(
         [Fraction(n, 3) if fraction_weights else n / 4 for n in (1, 2, 3, 4)],
         dtype=object if fraction_weights else float,
@@ -1557,8 +1559,7 @@ def test_split_into_unit_weight_rows_repeats_score_rows_and_keeps_unscored_entri
     assert split.voter_weight_data.weights.tolist() == [1.0, 1.0, 1.0]
     assert np.array_equal(
         split.scores,
-        np.array([[1.0, np.nan], [1.0, np.nan], [np.nan, 0.0]]),
-        equal_nan=True,
+        np.array([[1.0, 0.0], [1.0, 0.0], [0.0, 0.0]]),
     )
 
 

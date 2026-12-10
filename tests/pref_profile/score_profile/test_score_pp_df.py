@@ -37,18 +37,18 @@ def test_pp_df_scores():
     data = {
         "A": [
             1,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
         ],
         "B": [
             2,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
         ],
-        "D": [np.nan, 2, np.nan, np.nan],
-        "E": [np.nan, 1, np.nan, np.nan],
+        "D": [0.0, 2, 0.0, 0.0],
+        "E": [0.0, 1, 0.0, 0.0],
         "Voter Set": [set(), {"Chris"}, set(), set()],
         "Weight": [2.0, 1.0, 1.0, 0.0],
     }
@@ -65,24 +65,24 @@ def test_pp_df_scores_args():
     data = {
         "A": [
             1,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
         ],
         "B": [
             2,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
         ],
         "C": [
-            np.nan,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
         ],
-        "D": [np.nan, 2, np.nan, np.nan],
-        "E": [np.nan, 1, np.nan, np.nan],
+        "D": [0.0, 2, 0.0, 0.0],
+        "E": [0.0, 1, 0.0, 0.0],
         "Voter Set": [set(), {"Chris"}, set(), set()],
         "Weight": [2.0, 1.0, 1.0, 0.0],
     }
@@ -98,27 +98,27 @@ def test_df_with_mixed_cand_types_as_score_cols():
         "A": [
             1,
             2,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
         ],
         "B": [
-            np.nan,
+            0.0,
             1,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
         ],
         "C": [
-            np.nan,
-            np.nan,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
         ],
-        1: [2, np.nan, 2, np.nan, np.nan],
-        2: [np.nan, np.nan, 1, np.nan, np.nan],
-        3: [np.nan, np.nan, np.nan, np.nan, np.nan],
+        1: [2, 0.0, 2, 0.0, 0.0],
+        2: [0.0, 0.0, 1, 0.0, 0.0],
+        3: [0.0, 0.0, 0.0, 0.0, 0.0],
         "Voter Set": [set(), {"Chris"}, set(), set(), set()],
         "Weight": [2.0, 1.0, 1.0, 1.0, 0.0],
     }
@@ -144,10 +144,10 @@ def test_internal_matrix_with_cand_ids_as_score_cols():
 
     true_scores = np.array(
         [
-            [1.0, 2.0, np.nan, np.nan, np.nan],
-            [np.nan, np.nan, np.nan, 2.0, 1.0],
-            [np.nan, np.nan, np.nan, np.nan, np.nan],
-            [np.nan, np.nan, np.nan, np.nan, np.nan],
+            [1.0, 2.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 2.0, 1.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0],
         ]
     )
     assert matrix.score_columns == ("A", "B", "C", "D", "E")
@@ -159,7 +159,7 @@ def test_internal_matrix_with_cand_ids_as_score_cols():
         "E",
     ]
     assert matrix.scores.dtype == np.float64
-    assert np.array_equal(matrix.scores, true_scores, equal_nan=True)
+    assert np.array_equal(matrix.scores, true_scores)
 
     assert np.array_equal(matrix.voter_weight_data.weights, np.array([2.0, 1.0, 1.0, 0.0]))
     assert not matrix.voter_weight_data.has_fraction_weights
@@ -168,3 +168,20 @@ def test_internal_matrix_with_cand_ids_as_score_cols():
     assert list(matrix.voter_weight_data.voter_sets) == [set(), {"Chris"}, set(), set()]
 
     assert {cand: cid for cid, cand in enumerate(matrix.score_columns)} == candidate_id_map
+
+
+def test_nan_df_scores_are_read_as_zero():
+    df = pd.DataFrame(
+        {
+            "A": [1.0, np.nan],
+            "B": [np.nan, np.nan],
+            "Voter Set": [set(), set()],
+            "Weight": [1.0, 1.0],
+        }
+    )
+    df.index.name = "Ballot Index"
+    profile = ScoreProfile(df=df, candidates=["A", "B"])
+
+    np.testing.assert_array_equal(profile._matrix.scores, [[1.0, 0.0], [0.0, 0.0]])
+    assert profile.get_ballot(0).scores == {"A": 1.0}
+    assert profile.get_ballot(1).scores is None

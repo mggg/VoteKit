@@ -11,28 +11,28 @@ from votekit.pref_profile.profile_matrix import (
 )
 
 
-def test_score_queries_share_declared_candidate_order_and_missing_value_rules() -> None:
+def test_score_queries_share_declared_candidate_order_and_omit_zeros() -> None:
     data = ProfileVoterWeightData(np.array([1.0, 2.0, 1.0, 0.0]), None, WeightKind.FLOAT)
     matrix = ScoreMatrix(
         voter_weight_data=data,
-        scores=np.array([[0.1, 0.2], [np.nan, np.nan], [0, 0], [4, 3]]),
+        scores=np.array([[0.1, 0.2], [0, 0], [0, 5], [4, 3]]),
         score_columns=("A", 1),
         candidates=(1, "A", "unused"),
     )
 
     assert list(matrix.get_scores(0)) == [1, "A"]
     assert matrix.get_scores(1) == {}
-    assert matrix.get_scores(2) == {1: 0.0, "A": 0.0}
+    assert matrix.get_scores(2) == {1: 5.0}
     assert matrix.get_scores(-1) == {1: 3.0, "A": 4.0}
 
     minimum, maximum = matrix.score_bounds_by_ballot()
 
-    np.testing.assert_equal(minimum, [0.1, np.nan, 0.0, 3.0])
-    np.testing.assert_equal(maximum, [0.2, np.nan, 0.0, 4.0])
+    np.testing.assert_equal(minimum, [0.1, 0.0, 0.0, 3.0])
+    np.testing.assert_equal(maximum, [0.2, 0.0, 5.0, 4.0])
 
     totals = matrix.sum_scores_by_ballot()
 
-    np.testing.assert_allclose(totals, [0.3, 0.0, 0.0, 7.0])
+    np.testing.assert_allclose(totals, [0.3, 0.0, 5.0, 7.0])
 
     totals[:] = 100
     minimum[:] = 100
@@ -43,7 +43,7 @@ def test_score_queries_share_declared_candidate_order_and_missing_value_rules() 
 def test_score_totals_accumulate_float32_scores_in_float64() -> None:
     matrix = ScoreMatrix(
         voter_weight_data=ProfileVoterWeightData(np.ones(1), None, WeightKind.FLOAT),
-        scores=np.array([[2**24, 1, 1, np.nan]], dtype=np.float32),
+        scores=np.array([[2**24, 1, 1, 0]], dtype=np.float32),
         score_columns=("A", "B", "C", "D"),
         candidates=("A", "B", "C", "D"),
     )
@@ -52,7 +52,7 @@ def test_score_totals_accumulate_float32_scores_in_float64() -> None:
 
     assert totals.dtype == np.float64
     np.testing.assert_equal(totals, [2**24 + 2])
-    np.testing.assert_equal(matrix.scores, [[2**24, 1, 1, np.nan]])
+    np.testing.assert_equal(matrix.scores, [[2**24, 1, 1, 0]])
 
 
 @pytest.mark.parametrize("row_count", [0, 2])
@@ -66,7 +66,7 @@ def test_score_queries_support_zero_columns(row_count: int) -> None:
 
     minimum, maximum = matrix.score_bounds_by_ballot()
 
-    np.testing.assert_equal(minimum, np.full(row_count, np.nan))
+    np.testing.assert_equal(minimum, np.zeros(row_count))
     np.testing.assert_equal(maximum, minimum)
     np.testing.assert_equal(matrix.sum_scores_by_ballot(), np.zeros(row_count))
 
