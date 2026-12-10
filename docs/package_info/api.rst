@@ -32,6 +32,10 @@ Preference Profiles
 .. autoclass:: votekit.pref_profile.CleanedScoreProfile
     :members:
 
+.. autoclass:: votekit.pref_profile.profile_transform.RowTransformFn
+
+.. autoclass:: votekit.pref_profile.profile_transform.ProfileTransform
+
 .. autofunction:: votekit.pref_profile.rank_profile_to_ballot_dict
 
 .. autofunction:: votekit.pref_profile.score_profile_to_ballot_dict

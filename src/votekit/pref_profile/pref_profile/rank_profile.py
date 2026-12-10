@@ -605,6 +605,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         For example,
             profile.map(``functools.partial(row_transform_fn, candidate="A")``)
 
+        You may edit and return the supplied row. If you return your own array, keep its contents
+        stable until ``map()`` returns. If you reuse a work buffer, return ``buffer.copy()``.
+
         The ``row_transform_fn`` can be applied per ballot type or per voter. If
         ``apply_by_ballot_type`` is True, the profile's ballots are grouped by their rankings and
         the function is applied to each group. If False, the function is applied to each unit of
@@ -766,7 +769,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         ``profile_transform`` is called as ``profile_transform.transform_matrix(matrix, rng)``.
         ``matrix`` is the RankMatrix of the selected voters' rankings. ``rng`` is the random noise
-        generator made from this call's ``rng``. See ``ProfileTransform``.
+        generator made from this call's ``rng``. See
+        :class:`~votekit.pref_profile.profile_transform.ProfileTransform` for how transformed
+        and unselected rows are combined.
 
         ``per_voter_probability`` selects the voters to transform, leaving the others unchanged.
         A probability of 1 transforms every ballot including zero-weight ballots. A probability of

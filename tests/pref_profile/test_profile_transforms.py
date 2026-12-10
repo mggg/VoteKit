@@ -1298,6 +1298,21 @@ def test_transform_stacking_float_weights_under_fraction_weights_raises(fraction
         fraction_profile.transform(ReplacesWeightsAndVoterSets([2.5]), 0.5, rng=0)
 
 
+def test_partial_transform_promotes_integral_float_weights_to_fractions():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}]), RankBallot(ranking=[{"B"}])])
+
+    class ThirdWeight:
+        def transform_matrix(self, matrix, rng):
+            return matrix.with_weights(np.full(len(matrix), Fraction(1, 3), dtype=object))
+
+    mapped = profile.transform(ThirdWeight(), lambda row: row[0] == {"A"})
+    weights = mapped.to_df().set_index("Ranking_1")["Weight"].to_dict()
+
+    assert all(isinstance(weight, Fraction) for weight in weights.values())
+    assert weights == {frozenset({"A"}): Fraction(1, 3), frozenset({"B"}): Fraction(1)}
+    assert mapped.total_ballot_wt == Fraction(4, 3)
+
+
 def test_map_rejects_a_new_candidate_with_surrounding_whitespace():
     profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
 
