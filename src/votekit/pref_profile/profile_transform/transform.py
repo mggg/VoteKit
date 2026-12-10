@@ -45,7 +45,7 @@ def _validate_row_transform_fn(row_transform_fn: Any) -> None:
 
 
 def _validate_ranking(
-    returned_ranking: Any, matrix: RankMatrix, ranking_idx: int
+    returned_ranking: Any, matrix: RankMatrix, ranking_idx: int, source_set_ids: set[int]
 ) -> NDArray[np.object_]:
     """
     Converts one ranking returned by ``row_transform_fn`` to a 1D array and checks it can be stored.
@@ -58,6 +58,7 @@ def _validate_ranking(
         returned_ranking (Any): Ranking returned by ``row_transform_fn``.
         matrix (RankMatrix): Matrix the function's input ranking came from.
         ranking_idx (int): Row index in ``matrix`` of the input ranking.
+        source_set_ids (set[int]): Object identities of the validated frozensets in ``matrix``.
 
     Returns:
         NDArray[np.object_]: The ranking as a 1D array of frozensets.
@@ -65,6 +66,7 @@ def _validate_ranking(
     Raises:
         TransformContractError: The ranking is not a 1D array or sequence, holds entries other than
             sets or frozensets.
+        TypeError: A ranking contains a candidate other than a string or non-boolean integer.
     """
     if not isinstance(returned_ranking, (np.ndarray, Sequence)):
         raise TransformContractError(
@@ -85,14 +87,28 @@ def _validate_ranking(
         )
 
     for position, cand_set in enumerate(ranking):
-        if not isinstance(cand_set, (set, frozenset)):
+        if isinstance(cand_set, frozenset):
+            if id(cand_set) in source_set_ids:
+                continue
+        elif isinstance(cand_set, set):
+            if not ranking.flags.writeable:
+                ranking = ranking.copy()
+            cand_set = frozenset(cand_set)
+            ranking[position] = cand_set
+        else:
             raise TransformContractError(
                 "row_transform_fn must return an array of sets or frozensets of candidates,"
                 " padding the end with frozenset({'~'})."
                 f" Returned {returned_ranking} for the ballot {matrix.get_ranking(ranking_idx)}."
             )
-        cand_set = frozenset(cand_set)
-        ranking[position] = cand_set
+
+        for candidate in cand_set:
+            if isinstance(candidate, str):
+                continue
+            if not isinstance(candidate, int) or isinstance(candidate, bool):
+                raise TypeError(
+                    f"Expected a string or non-boolean integer candidate, got {candidate!r}."
+                )
 
     return ranking
 

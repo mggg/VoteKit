@@ -712,8 +712,12 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         else:
             selected_matrix = selected_matrix._split_into_unit_weight_rows()
 
+        # The matrix keeps these validated frozensets alive throughout the map.
+        source_set_ids = {id(cand_set) for cand_set in selected_matrix.cand_sets}
         transformed_rankings = [
-            _validate_ranking(row_transform_fn(ranking, rng), selected_matrix, ranking_idx)
+            _validate_ranking(
+                row_transform_fn(ranking, rng), selected_matrix, ranking_idx, source_set_ids
+            )
             for ranking_idx, ranking in enumerate(selected_matrix.get_ranking_array())
         ]
         transformed_matrix = _build_rank_matrix(transformed_rankings, selected_matrix)

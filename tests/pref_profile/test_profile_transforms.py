@@ -294,6 +294,33 @@ def test_ranking_function_rejects_return_of_non_set_entries(rank_profile):
         rank_profile.map(lambda row, rng: ["A", "B", "C"])
 
 
+@pytest.mark.parametrize("cell_type", [set, frozenset])
+def test_map_accepts_read_only_ranking_arrays(cell_type):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}])])
+    ranking = np.array([cell_type({"B"})], dtype=object)
+    ranking.setflags(write=False)
+
+    mapped = profile.map(lambda row, rng: ranking)
+
+    assert mapped.ballots[0].ranking == (frozenset({"B"}),)
+    assert type(ranking[0]) is cell_type
+
+
+@pytest.mark.parametrize("candidates", [(1, 2), (2, 1)])
+@pytest.mark.parametrize("invalid_candidate", [True, 1.0])
+@pytest.mark.parametrize("cell_type", [set, frozenset])
+def test_map_rejects_candidates_equal_to_an_integer_in_either_order(
+    candidates, invalid_candidate, cell_type
+):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{c}]) for c in candidates])
+
+    def map_ranking(row, rng):
+        return [cell_type([invalid_candidate])] if row[0] == {2} else row
+
+    with pytest.raises(TypeError, match="non-boolean integer candidate"):
+        profile.map(map_ranking)
+
+
 def test_ranking_function_rejects_return_of_a_2d_array(rank_profile):
     with pytest.raises(TransformContractError, match="row_transform_fn must return a 1D array"):
         rank_profile.map(lambda row, rng: np.stack([row, row]))
