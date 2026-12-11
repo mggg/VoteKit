@@ -43,8 +43,11 @@ class ProfileTransform(Protocol[MatrixT]):
     When no rows are left unselected (probability 1, or every voter selected and no zero-weight
     rows), the returned matrix becomes the profile, including its candidates and weight kind.
     Otherwise it is stacked under the unselected rows: the profile's candidates are kept, the
-    transform's new candidates are appended, and its weights must convert to the profile's weight
-    kind. A random transform draws from the generator it receives, so one ``rng`` passed to
+    transform's new candidates are appended, and the combined weights follow the usual profile
+    weight rules. Any Fraction selects exact storage. Integral floats convert to Fractions, and
+    mixing a Fraction with a non-integral float raises ProfileError.
+
+    A random transform draws from the generator it receives, so one ``rng`` passed to
     ``transform()`` reproduces both the voter selection and the transform. A transform that
     should treat each unit of weight as an independent voter must split or bin the rows itself.
 
@@ -66,6 +69,9 @@ class RowTransformFn(Protocol[RowT_contra, ReturnT_co]):
     function gives each call its own draw. A deterministic function ignores the generator.
 
     Arguments are passed by position, so a function may name its parameters freely.
+
+    If you return your own array, keep its contents stable until ``map()`` returns. If you reuse
+    a work buffer across calls, return ``buffer.copy()``.
 
     Use ``RankRowTransformFn`` or ``ScoreRowTransformFn`` for one kind of ballot.
     """

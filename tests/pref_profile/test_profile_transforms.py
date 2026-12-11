@@ -294,6 +294,33 @@ def test_ranking_function_rejects_return_of_non_set_entries(rank_profile):
         rank_profile.map(lambda row, rng: ["A", "B", "C"])
 
 
+@pytest.mark.parametrize("cell_type", [set, frozenset])
+def test_map_accepts_read_only_ranking_arrays(cell_type):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}])])
+    ranking = np.array([cell_type({"B"})], dtype=object)
+    ranking.setflags(write=False)
+
+    mapped = profile.map(lambda row, rng: ranking)
+
+    assert mapped.ballots[0].ranking == (frozenset({"B"}),)
+    assert type(ranking[0]) is cell_type
+
+
+@pytest.mark.parametrize("candidates", [(1, 2), (2, 1)])
+@pytest.mark.parametrize("invalid_candidate", [True, 1.0])
+@pytest.mark.parametrize("cell_type", [set, frozenset])
+def test_map_rejects_candidates_equal_to_an_integer_in_either_order(
+    candidates, invalid_candidate, cell_type
+):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{c}]) for c in candidates])
+
+    def map_ranking(row, rng):
+        return [cell_type([invalid_candidate])] if row[0] == {2} else row
+
+    with pytest.raises(TypeError, match="non-boolean integer candidate"):
+        profile.map(map_ranking)
+
+
 def test_ranking_function_rejects_return_of_a_2d_array(rank_profile):
     with pytest.raises(TransformContractError, match="row_transform_fn must return a 1D array"):
         rank_profile.map(lambda row, rng: np.stack([row, row]))
@@ -1269,6 +1296,21 @@ def test_transform_selecting_every_row_keeps_the_returned_float_weights(fraction
 def test_transform_stacking_float_weights_under_fraction_weights_raises(fraction_profile):
     with pytest.raises(ProfileError):
         fraction_profile.transform(ReplacesWeightsAndVoterSets([2.5]), 0.5, rng=0)
+
+
+def test_partial_transform_promotes_integral_float_weights_to_fractions():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}]), RankBallot(ranking=[{"B"}])])
+
+    class ThirdWeight:
+        def transform_matrix(self, matrix, rng):
+            return matrix.with_weights(np.full(len(matrix), Fraction(1, 3), dtype=object))
+
+    mapped = profile.transform(ThirdWeight(), lambda row: row[0] == {"A"})
+    weights = mapped.to_df().set_index("Ranking_1")["Weight"].to_dict()
+
+    assert all(isinstance(weight, Fraction) for weight in weights.values())
+    assert weights == {frozenset({"A"}): Fraction(1, 3), frozenset({"B"}): Fraction(1)}
+    assert mapped.total_ballot_wt == Fraction(4, 3)
 
 
 def test_map_rejects_a_new_candidate_with_surrounding_whitespace():

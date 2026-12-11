@@ -605,6 +605,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         For example,
             profile.map(``functools.partial(row_transform_fn, candidate="A")``)
 
+        You may edit and return the supplied row. If you return your own array, keep its contents
+        stable until ``map()`` returns. If you reuse a work buffer, return ``buffer.copy()``.
+
         The ``row_transform_fn`` can be applied per ballot type or per voter. If
         ``apply_by_ballot_type`` is True, the profile's ballots are grouped by their rankings and
         the function is applied to each group. If False, the function is applied to each unit of
@@ -712,8 +715,12 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         else:
             selected_matrix = selected_matrix._split_into_unit_weight_rows()
 
+        # The matrix keeps these validated frozensets alive throughout the map.
+        source_set_ids = {id(cand_set) for cand_set in selected_matrix.cand_sets}
         transformed_rankings = [
-            _validate_ranking(row_transform_fn(ranking, rng), selected_matrix, ranking_idx)
+            _validate_ranking(
+                row_transform_fn(ranking, rng), selected_matrix, ranking_idx, source_set_ids
+            )
             for ranking_idx, ranking in enumerate(selected_matrix.get_ranking_array())
         ]
         transformed_matrix = _build_rank_matrix(transformed_rankings, selected_matrix)
@@ -762,7 +769,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         ``profile_transform`` is called as ``profile_transform.transform_matrix(matrix, rng)``.
         ``matrix`` is the RankMatrix of the selected voters' rankings. ``rng`` is the random noise
-        generator made from this call's ``rng``. See ``ProfileTransform``.
+        generator made from this call's ``rng``. See
+        :class:`~votekit.pref_profile.profile_transform.ProfileTransform` for how transformed
+        and unselected rows are combined.
 
         ``per_voter_probability`` selects the voters to transform, leaving the others unchanged.
         A probability of 1 transforms every ballot including zero-weight ballots. A probability of
