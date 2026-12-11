@@ -606,9 +606,9 @@ def subtract_profiles(
     subtracted ballots. A ballot is exhausted when its weight goes to 0. A ballot group whose weight
     is exhausted is removed; any weight left over from the subtracted ballots is ignored, as are
     subtracted ballots with no match in the base. Rankings match when they are equal after padding
-    with ``frozenset({'~'})``, so profiles with different ranking lengths can be subtracted. The
-    result keeps the base profile's candidates, ranking length, voter sets, and weight
-    representation.
+    with ``frozenset({'~'})``, so profiles with different ranking lengths can be subtracted. Scores
+    match only between profiles with the same candidates. The result keeps the base profile's
+    candidates, ranking length, voter sets, and weight representation.
 
     Args:
         base_profile (PreferenceProfile): The profile being subtracted from.
@@ -624,6 +624,7 @@ def subtract_profiles(
             be represented exactly in the base profile's weight representation, e.g. a
             non-integral float subtracted from Fraction weights, or ``Fraction(1, 3)``
             subtracted from float weights.
+        ValueError: Score profiles have different candidates.
         ProfileError: The subtracted profiles mix Fraction weights with non-integral float
             weights, so they cannot be summed.
     """
@@ -637,9 +638,20 @@ def subtract_profiles(
         )
 
     if isinstance(subtracted_profiles, PreferenceProfile):
-        subtracted_profile = subtracted_profiles
-    else:
-        subtracted_profile = sum_profiles(subtracted_profiles)
+        subtracted_profiles = [subtracted_profiles]
+
+    for profile in subtracted_profiles:
+        if (
+            isinstance(base_profile, ScoreProfile)
+            and isinstance(profile, ScoreProfile)
+            and set(base_profile.candidates) != set(profile.candidates)
+        ):
+            raise ValueError(
+                "Both profiles must have the same candidates to be able to subtract their "
+                f"ballots. Got {base_profile.candidates} and {profile.candidates}."
+            )
+
+    subtracted_profile = sum_profiles(subtracted_profiles)
 
     if isinstance(base_profile, RankProfile):
         return _subtract_rank_profiles(base_profile, subtracted_profile)
@@ -820,6 +832,10 @@ def _subtract_score_profiles(
     profile is unaltered. If the weight of a base profile's ballot is exhausted, the ballot is
     removed entirely and any remaining weight of that ballot in the subtracted profile is ignored.
 
+    Profiles with different candidates have different ballots. So, ballots can only match when they
+    score the same candidates with the same scores, and profiles with different candidates cannot be
+    subtracted.
+
     Args:
         base_profile (PreferenceProfile): Base profile to remove ballots from.
         subtracted_profile (PreferenceProfile): Profile with ballots to subtract from the base
@@ -830,6 +846,7 @@ def _subtract_score_profiles(
 
     Raises:
         TypeError: Both profiles must be of type ScoreProfile.
+        ValueError: The profiles have different candidates.
         ValueError: A subtracted weight cannot be represented exactly in the base's weights.
     """
     from votekit.pref_profile.pref_profile import ScoreProfile
@@ -841,20 +858,20 @@ def _subtract_score_profiles(
             f"Both profiles must be of the same type, ScoreProfile. Got "
             f"{type(base_profile).__name__} and {type(subtracted_profile).__name__}."
         )
+    if set(base_profile.candidates) != set(subtracted_profile.candidates):
+        raise ValueError(
+            "Both profiles must have the same candidates to be able to subtract their ballots."
+            f" Got {base_profile.candidates} and {subtracted_profile.candidates}."
+        )
 
     base_matrix = base_profile._matrix
     other_matrix = _as_weight_kind(
         subtracted_profile._matrix, base_matrix.voter_weight_data.weight_kind
     )
 
-    candidates = tuple(
-        sort_candidates_pseudo_lexicographically(
-            set(base_matrix.score_columns).union(other_matrix.score_columns)
-        )
+    combined = _concatenate_score_matrices(
+        [base_matrix, other_matrix], base_matrix.candidates, base_matrix.score_columns
     )
-    # Concatenation aligns score columns by candidate, leaving unscored entries as 0, which
-    # grouping treats as equal.
-    combined = _concatenate_score_matrices([base_matrix, other_matrix], candidates, candidates)
     first_rows, group_ids = combined._group_score_rows()
 
     rows, data = _subtract_grouped_weights(

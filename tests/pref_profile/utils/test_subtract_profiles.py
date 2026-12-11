@@ -172,7 +172,7 @@ def test_subtract_score_profiles_removes_exhausted_ballot():
     assert result.num_ballots == 0
 
 
-def test_subtract_score_profiles_matches_unscored_candidates():
+def test_subtract_score_profiles_with_different_candidates_raises():
     base_profile = ScoreProfile(
         ballots=[
             ScoreBallot(scores={"A": 2}, weight=3),
@@ -183,15 +183,54 @@ def test_subtract_score_profiles_matches_unscored_candidates():
     subtracted_profile = ScoreProfile(
         ballots=[ScoreBallot(scores={"A": 2}, weight=1)], candidates=["A", "C"]
     )
+    with pytest.raises(
+        ValueError,
+        match="Both profiles must have the same candidates to be able to subtract their ballots",
+    ):
+        _ = base_profile - subtracted_profile
+
+
+def test_subtract_score_profiles_matches_same_candidates_in_a_different_column_order():
+    base_df = pd.DataFrame(
+        {"A": [2.0, 2.0], "B": [0.0, 1.0], "Weight": [3.0, 1.0], "Voter Set": [frozenset()] * 2}
+    )
+    base_df.index.name = "Ballot Index"
+    base_profile = ScoreProfile(df=base_df, candidates=["A", "B"])
+    subtracted_df = pd.DataFrame(
+        {"B": [0.0], "A": [2.0], "Weight": [1.0], "Voter Set": [frozenset()]}
+    )
+    subtracted_df.index.name = "Ballot Index"
+    subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["B", "A"])
     result = base_profile - subtracted_profile
     weights = {}
     for ballot in result.ballots:
         assert ballot.scores is not None
         weights[tuple(sorted(ballot.scores.items()))] = ballot.weight
     assert weights == {(("A", 2), ("B", 0)): 2, (("A", 2), ("B", 1)): 1}
+    assert result.candidates == base_profile.candidates
 
 
-def test_subtract_score_profiles_zero_score_matches_unscored_candidate():
+def test_subtract_score_profiles_empty_profile_with_the_same_candidates_removes_nothing():
+    base_profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 2, "B": 1}, weight=3)], candidates=["A", "B"]
+    )
+    result = base_profile - ScoreProfile(candidates=["B", "A"])
+    assert result == base_profile.group_ballots()
+    assert result.candidates == base_profile.candidates
+
+
+def test_subtract_score_profiles_empty_profile_without_candidates_raises():
+    base_profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 2, "B": 1}, weight=3)], candidates=["A", "B"]
+    )
+    with pytest.raises(
+        ValueError,
+        match="Both profiles must have the same candidates to be able to subtract their ballots",
+    ):
+        _ = base_profile - ScoreProfile()
+
+
+def test_subtract_score_profiles_zero_score_for_a_candidate_outside_the_base_raises():
     base_profile = ScoreProfile(
         ballots=[
             ScoreBallot(scores={"A": 2}, weight=3),
@@ -204,13 +243,11 @@ def test_subtract_score_profiles_zero_score_matches_unscored_candidate():
     )
     subtracted_df.index.name = "Ballot Index"
     subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "C"])
-    result = base_profile - subtracted_profile
-    weights = {}
-    for ballot in result.ballots:
-        assert ballot.scores is not None
-        weights[tuple(sorted(ballot.scores.items()))] = ballot.weight
-    assert weights == {(("A", 2), ("B", 0)): 2, (("A", 2), ("B", 1)): 1}
-    assert result.candidates == base_profile.candidates
+    with pytest.raises(
+        ValueError,
+        match="Both profiles must have the same candidates to be able to subtract their ballots",
+    ):
+        _ = base_profile - subtracted_profile
 
 
 def test_subtract_profiles_mixed_types_raises():
@@ -328,40 +365,66 @@ def test_subtract_profiles_from_empty_profile_keeps_weight_type(profile_type, ba
     assert empty_result._matrix.voter_weight_data.weight_kind is WeightKind.FRACTION
 
 
-def test_subtract_score_profiles_with_zero_score_undeclared_candidate_matches():
+def test_subtract_score_profiles_with_zero_score_undeclared_candidate_raises():
     base_profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1}, weight=3)])
 
     subtracted_df = pd.DataFrame(
         {"A": [1.0], "B": [0.0], "Weight": [1.0], "Voter Set": [frozenset()]}
     )
     subtracted_df.index.name = "Ballot Index"
-
     subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
-    result = base_profile - subtracted_profile
-    assert result.total_ballot_wt == 2
+    with pytest.raises(
+        ValueError,
+        match="Both profiles must have the same candidates to be able to subtract their ballots",
+    ):
+        _ = base_profile - subtracted_profile
 
 
-def test_subtract_score_profiles_with_zero_score_undeclared_candidate_list_matches():
+def test_subtract_score_profiles_with_zero_score_undeclared_candidate_list_raises():
     base_profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1}, weight=3)])
 
     subtracted_df = pd.DataFrame(
         {"A": [1.0], "B": [0.0], "Weight": [1.0], "Voter Set": [frozenset()]}
     )
-
     subtracted_df.index.name = "Ballot Index"
     subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
-    result = subtract_profiles(base_profile, [subtracted_profile])
-    assert result.total_ballot_wt == 2
+    with pytest.raises(
+        ValueError,
+        match="Both profiles must have the same candidates to be able to subtract their ballots",
+    ):
+        subtract_profiles(base_profile, [subtracted_profile])
 
 
-def test_subtract_score_profiles_zero_score_undeclared_candidate_and_empty_profile_matches():
-    base_profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1}, weight=3)])
+def test_subtract_score_profiles_summed_profiles_with_different_candidates_raises():
+    base_profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1, "B": 0, "C": 0}, weight=3)],
+        candidates=["A", "B", "C"],
+    )
+    ab_profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1, "B": 0}, weight=1)], candidates=["A", "B"]
+    )
+    ac_profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1, "C": 0}, weight=1)], candidates=["A", "C"]
+    )
+    with pytest.raises(
+        ValueError,
+        match="Both profiles must have the same candidates to be able to subtract their ballots",
+    ):
+        subtract_profiles(base_profile, [ab_profile, ac_profile])
+
+
+def test_subtract_score_profiles_zero_score_and_empty_profile_with_the_same_candidates():
+    base_profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1}, weight=3)], candidates=["A", "B"]
+    )
 
     subtracted_df = pd.DataFrame(
         {"A": [1.0], "B": [0.0], "Weight": [1.0], "Voter Set": [frozenset()]}
     )
-
     subtracted_df.index.name = "Ballot Index"
     subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
-    result = subtract_profiles(base_profile, [subtracted_profile, ScoreProfile()])
+    result = subtract_profiles(
+        base_profile, [subtracted_profile, ScoreProfile(candidates=["B", "A"])]
+    )
     assert result.total_ballot_wt == 2
+    assert result.candidates == base_profile.candidates
