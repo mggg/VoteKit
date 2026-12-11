@@ -11,18 +11,18 @@ from votekit.pref_profile.profile_matrix import (
 )
 
 
-def test_score_queries_share_declared_candidate_order_and_omit_zeros() -> None:
+def test_score_queries_share_declared_candidate_order_and_include_zeros() -> None:
     data = ProfileVoterWeightData(np.array([1.0, 2.0, 1.0, 0.0]), None, WeightKind.FLOAT)
     matrix = ScoreMatrix(
         voter_weight_data=data,
         scores=np.array([[0.1, 0.2], [0, 0], [0, 5], [4, 3]]),
         score_columns=("A", 1),
-        candidates=(1, "A", "unused"),
+        candidates=(1, "A"),
     )
 
     assert list(matrix.get_scores(0)) == [1, "A"]
-    assert matrix.get_scores(1) == {}
-    assert matrix.get_scores(2) == {1: 5.0}
+    assert matrix.get_scores(1) == {1: 0.0, "A": 0.0}
+    assert matrix.get_scores(2) == {1: 5.0, "A": 0.0}
     assert matrix.get_scores(-1) == {1: 3.0, "A": 4.0}
 
     minimum, maximum = matrix.score_bounds_by_ballot()
@@ -61,7 +61,7 @@ def test_score_queries_support_zero_columns(row_count: int) -> None:
         voter_weight_data=ProfileVoterWeightData(np.ones(row_count), None, WeightKind.FLOAT),
         scores=np.empty((row_count, 0)),
         score_columns=(),
-        candidates=("unused",),
+        candidates=(),
     )
 
     minimum, maximum = matrix.score_bounds_by_ballot()

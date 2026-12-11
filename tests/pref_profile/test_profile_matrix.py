@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from fractions import Fraction
 from typing import cast
 
@@ -601,7 +602,7 @@ def test_score_matrix_constructor_preserves_column_order_and_unscored_values():
         voter_weight_data=_make_voter_weight_data(),
         scores=np.array([[2.0, 0.0]]),
         score_columns=("1", 1),
-        candidates=(1, "1", "unscored"),
+        candidates=(1, "1"),
     )
 
     exported = matrix.to_df()
@@ -609,7 +610,26 @@ def test_score_matrix_constructor_preserves_column_order_and_unscored_values():
     assert exported.columns.tolist() == ["1", 1, "Voter Set", "Weight"]
     assert exported["1"].iloc[0] == 2.0
     assert exported[1].iloc[0] == 0.0
-    assert matrix.candidates == (1, "1", "unscored")
+    assert matrix.candidates == (1, "1")
+
+
+@pytest.mark.parametrize(
+    "score_columns, candidates, missing",
+    [(("A",), ("A", "B"), "['B']"), ((), ("A",), "['A']")],
+)
+def test_score_matrix_rejects_a_candidate_without_a_score_column(
+    score_columns, candidates, missing
+):
+    with pytest.raises(
+        ValueError,
+        match=re.escape(f"Every candidate must have a score column. Missing columns: {missing}."),
+    ):
+        ScoreMatrix(
+            voter_weight_data=_make_voter_weight_data(),
+            scores=np.zeros((1, len(score_columns))),
+            score_columns=score_columns,
+            candidates=candidates,
+        )
 
 
 @pytest.mark.parametrize("shape", [(0, 0), (0, 2), (2, 0)])
@@ -637,7 +657,7 @@ def test_score_matrix_constructor_accepts_empty_dimensions(shape: tuple[int, int
         voter_weight_data=_make_voter_weight_data(num_ballots),
         scores=np.empty(shape),
         score_columns=score_columns,
-        candidates=("A", "B"),
+        candidates=score_columns,
     )
 
     assert len(matrix) == num_ballots
@@ -813,20 +833,20 @@ def test_score_matrix_constructor_rejects_reserved_column_names(candidate: str):
 
 
 def test_score_matrix_constructor_owns_metadata_and_to_df_returns_writable_scores():
-    score_columns = ["A"]
-    candidates = ["A", "B"]
+    score_columns = ["A", "B"]
+    candidates = ["B", "A"]
     matrix = ScoreMatrix(
         _make_voter_weight_data(),
-        np.array([[1.0]]),
+        np.array([[1.0, 2.0]]),
         cast(tuple[Candidate, ...], score_columns),
         cast(tuple[Candidate, ...], candidates),
     )
 
-    score_columns[0] = "B"
+    score_columns[0] = "C"
     candidates.clear()
 
-    assert matrix.score_columns == ("A",)
-    assert matrix.candidates == ("A", "B")
+    assert matrix.score_columns == ("A", "B")
+    assert matrix.candidates == ("B", "A")
 
     with pytest.raises(ValueError, match="read-only"):
         matrix.scores[0, 0] = 99.0
@@ -1396,7 +1416,7 @@ def test_score_matrix_grouping_merges_signed_zeros_and_preserves_source_scores(f
         WeightKind.FRACTION if fraction_weights else WeightKind.FLOAT,
         ballot_index=np.array([10, 10, 20, 30]),
     )
-    matrix = ScoreMatrix(data, scores, ("B", "A"), ("unused", "A", "B"))
+    matrix = ScoreMatrix(data, scores, ("B", "A"), ("A", "B"))
     source_bits = matrix.scores.view(np.uint64).copy()
 
     grouped = matrix.group_ballots()

@@ -23,12 +23,10 @@ def remove_cand_score_ballot(
         if ballot.scores is not None
         else None
     )
-    # Zero scores are retained if previously kept in the original ballot.
     new_ballot = ScoreBallot(
         scores=scores if scores != dict() else None,
         weight=float(ballot.weight),
         voter_set=ballot.voter_set,
-        include_zero_score=True,
     )
 
     return new_ballot

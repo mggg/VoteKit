@@ -29,7 +29,7 @@ def test_pp_group_ballots_scores():
                 weight=6,
                 voter_set={"Chris", "Moon", "Peter"},
             ),
-            ScoreBallot(),
+            ScoreBallot(scores={"D": 0, "E": 0}),
         )
     )
     assert set(pp.candidates) == set(profile.candidates)

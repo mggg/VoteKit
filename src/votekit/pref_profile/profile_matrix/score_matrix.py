@@ -39,8 +39,9 @@ class ScoreMatrix:
             retained.
         score_columns (tuple[Candidate, ...]): Unique candidate name for each score column,
             in array order. Weight and Voter Set are reserved and cannot be score columns.
-        candidates (tuple[Candidate, ...]): Profile candidate universe, which may include
-            candidates without score columns. It contains every score column regardless of scores.
+        candidates (tuple[Candidate, ...]): Profile candidate universe. Every candidate has a score
+            column, so ``candidates`` and ``score_columns`` hold the same candidates, possibly in a
+            different order.
     """
 
     voter_weight_data: ProfileVoterWeightData
@@ -73,9 +74,7 @@ class ScoreMatrix:
             candidate: column for column, candidate in enumerate(self.score_columns)
         }
         declared_columns = tuple(
-            (candidate, column_positions[candidate])
-            for candidate in self.candidates
-            if candidate in column_positions
+            (candidate, column_positions[candidate]) for candidate in self.candidates
         )
         object.__setattr__(self, "_declared_score_columns", declared_columns)
 
@@ -115,12 +114,12 @@ class ScoreMatrix:
 
     def _validate_score_columns(self) -> None:
         """
-        Check score column names and that every score column is a declared candidate.
+        Check score column names and that the score columns are exactly the candidates.
 
         Raises:
             TypeError: A column name is not a string or non-boolean integer.
-            ValueError: Column names are repeated or reserved, or a score column is not in
-                ``candidates``.
+            ValueError: Column names are repeated or reserved, a score column is not in
+                ``candidates``, or a candidate has no score column.
         """
         if any(
             not isinstance(candidate, (str, int)) or isinstance(candidate, bool)
@@ -132,9 +131,15 @@ class ScoreMatrix:
         if set(self.score_columns).intersection((WEIGHT_COLUMN, VOTER_SET_COLUMN)):
             raise ValueError("Score columns cannot use reserved weight or voter-set column names.")
 
-        undeclared_columns = set(self.score_columns) - set(self.candidates)
-        if undeclared_columns:
+        if set(self.score_columns) - set(self.candidates):
             raise ValueError("Scores contain candidates outside the declared candidates.")
+        missing_columns = [
+            candidate for candidate in self.candidates if candidate not in set(self.score_columns)
+        ]
+        if missing_columns:
+            raise ValueError(
+                f"Every candidate must have a score column. Missing columns: {missing_columns}."
+            )
 
     @classmethod
     def from_df(cls, df: pd.DataFrame, candidates: Sequence[Candidate]) -> Self:
@@ -223,24 +228,19 @@ class ScoreMatrix:
         """
         Decode one ballot's scores in declared candidate order.
 
-        Unscored candidates are treated as scored zero, and explicit zeros have the same effect, so
-        zeros are omitted.
-
         Args:
             row (int): Positional row index, with negative indices counted from the end.
 
         Returns:
-            dict[Candidate, float]: Fresh dictionary excluding zeros. An empty dictionary means
-                every score in the row is 0.
+            dict[Candidate, float]: Fresh dictionary with a score for every score column,
+                including zeros.
 
         Raises:
             IndexError: The row is outside the matrix.
         """
         scores = self.scores[row]
         return {
-            candidate: float(scores[column])
-            for candidate, column in self._declared_score_columns
-            if scores[column] != 0
+            candidate: float(scores[column]) for candidate, column in self._declared_score_columns
         }
 
     def score_bounds_by_ballot(self) -> tuple[NDArray, NDArray]:

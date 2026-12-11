@@ -39,14 +39,16 @@ unselected rows. The checks are cheap relative to the transform itself:
 2. `candidates`, with the candidates in its candidate-set table or its score columns, are valid
    candidate names with no surrounding whitespace.
 3. `_validate_candidate_sets` or `_validate_score_columns` confirms the candidate-set table or
-   score columns are well formed and that positive-weight ballots use only declared candidates.
+   score columns are well formed, and that all ballots use only declared candidates, and
+   score columns must be exactly the candidates.
 
 These checks run on the transformed matrix, not the stacked result as the unselected matrix comes
 from the original profile and is therefore already validated.
 
-`transform` validates the names of undeclared candidates even though they are not in `candidates`
-because the profile requires all candidates in the profile to have valid names regardless of
-whether a vote is casted for them.
+`transform` validates the names of undeclared candidates in a rank matrix's candidate-set table
+even though they are not in `candidates`, because the profile requires all candidates in the
+profile to have valid names regardless of whether a vote is cast for them. A score matrix has no
+undeclared candidates, since its score columns are exactly its candidates.
 
 A candidate name with surrounding whitespace is rejected, not stripped. The constructors normalize
 names before encoding them. However, a returned matrix has already encoded its names in the

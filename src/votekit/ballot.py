@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from fractions import Fraction
 from numbers import Integral, Real
@@ -89,10 +90,10 @@ class Ballot:
             | Mapping[int, float | int] | None): Scores for individual candidates. Defaults to None.
             Values can be input as int or float but will be coerced to float.
             Candidates can be strings, integers, or mix of both.
-            Stored internally as a dict[Candidate, float].
-            Retains explicit zeros if include_zero_score is True.
-        include_zero_score (bool, optional): Retain explicit zero scores when constructing a
-            ScoreBallot. Defaults to False, which omits zero scores.
+            Stored internally as a dict[Candidate, float]. Explicit zero scores are kept.
+        include_zero_score (bool | None, optional): Deprecated as of VoteKit 3.6.0 and scheduled
+            for removal in VoteKit 3.7.0. It no longer does anything, and passing it emits a
+            DeprecationWarning. Defaults to None.
 
     Attributes:
         ranking (tuple[frozenset[Candidate], ...] | None): Tuple of candidate ranking. Entry i of
@@ -126,7 +127,7 @@ class Ballot:
         scores: None = None,
         weight: float | int | Fraction = 1.0,
         voter_set: set[str] | frozenset[str] = EMPTY_VOTER_SET,
-        include_zero_score: bool = False,
+        include_zero_score: bool | None = None,
     ) -> RankBallot: ...
 
     @overload
@@ -137,7 +138,7 @@ class Ballot:
         scores: ScoresLike,
         weight: float | int | Fraction = 1.0,
         voter_set: set[str] | frozenset[str] = EMPTY_VOTER_SET,
-        include_zero_score: bool = False,
+        include_zero_score: bool | None = None,
     ) -> ScoreBallot: ...
 
     @overload
@@ -148,7 +149,7 @@ class Ballot:
         scores: ScoresLike = None,
         weight: float | int | Fraction = 1.0,
         voter_set: set[str] | frozenset[str] = EMPTY_VOTER_SET,
-        include_zero_score: bool = False,
+        include_zero_score: bool | None = None,
     ) -> Self: ...
 
     def __new__(
@@ -158,7 +159,7 @@ class Ballot:
         scores: ScoresLike = None,
         weight: float | int | Fraction = 1.0,
         voter_set: set[str] | frozenset[str] = EMPTY_VOTER_SET,
-        include_zero_score: bool = False,
+        include_zero_score: bool | None = None,
     ) -> Ballot:
         if ranking is not None and scores is not None:
             raise TypeError("Only one of ranking or scores can be provided.")
@@ -342,10 +343,8 @@ class ScoreBallot(Ballot):
     """
     Class to handle ballots with scores. Strips whitespace from candidate names.
 
-    Explicit zero scores are omitted by default. Set ``include_zero_score=True`` to retain them.
-    A profile does not distinguish an explicit zero score from an unscored candidate since both mean
-    a candidate received zero points. A NaN score is read as 0. Candidate names are stripped and
-    validated even when their zero scores are omitted.
+    Explicit zero scores are kept. A profile does not distinguish an explicit zero score from an
+    unscored candidate since both mean a candidate received zero points. A NaN score is read as 0.
 
     Args:
         scores (ScoresLike): Scores of candidates, defaults to None.
@@ -354,9 +353,9 @@ class ScoreBallot(Ballot):
             Candidates can be strings, integers, or mix of both.
         weight (int | float | Fraction): Weight of the ballot, defaults to 1.0.
         voter_set (set[str] | frozenset[str]): Voter set of the ballot, defaults to frozenset().
-        include_zero_score (bool, optional): Whether to retain explicitly supplied zero scores,
-            including NaN scores read as 0. Defaults to False, which omits them from the score
-            mapping.
+        include_zero_score (bool | None, optional): Deprecated as of VoteKit 3.6.0 and scheduled
+            for removal in VoteKit 3.7.0. It no longer does anything, and passing it emits a
+            DeprecationWarning. Defaults to None.
 
     Attributes:
         scores (dict[Candidate, float] | None): Scores of candidates.
@@ -371,6 +370,7 @@ class ScoreBallot(Ballot):
         TypeError: Scores must be a mapping of candidates to score values.
         TypeError: Score values must be numeric.
         UserWarning: '1' and 1 candidates are treated as separate candidates.
+        DeprecationWarning: ``include_zero_score`` is passed.
     """
 
     def __init__(
@@ -380,29 +380,31 @@ class ScoreBallot(Ballot):
         scores: ScoresLike = None,
         weight: int | float | Fraction = 1.0,
         voter_set: set[str] | frozenset[str] = EMPTY_VOTER_SET,
-        include_zero_score: bool = False,
+        include_zero_score: bool | None = None,
     ):
         if ranking is not None:
             raise TypeError("Only one of ranking or scores can be provided.")
-        self.scores = self._validate_and_convert_scores(
-            scores, include_zero_score=include_zero_score
-        )
+        if include_zero_score is not None:
+            warnings.warn(
+                "include_zero_score is deprecated as of VoteKit 3.6.0 and will be removed in "
+                "VoteKit 3.7.0. It no longer does anything: ScoreBallot always keeps explicit zero "
+                "scores, and a ballot read from a ScoreProfile has a score for every candidate, "
+                "including zeros.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        self.scores = self._validate_and_convert_scores(scores)
 
         super().__init__(weight=weight, voter_set=voter_set)
 
-    def _validate_and_convert_scores(
-        self, scores: ScoresLike, *, include_zero_score: bool
-    ) -> dict[Candidate, float] | None:
+    def _validate_and_convert_scores(self, scores: ScoresLike) -> dict[Candidate, float] | None:
         """
-        Validate all candidate names and convert retained scores to floats.
+        Validate all candidate names and convert scores to floats, reading NaN as 0.
 
-        When stripping whitespace makes two names identical, the last retained score wins.
-        Omitting zeros before combining entries prevents a later zero from erasing an earlier
-        nonzero score.
+        When stripping whitespace makes two names identical, the last score wins.
 
         Args:
             scores (ScoresLike): Scores of candidates, defaults to None.
-            include_zero_score (bool): Whether to retain explicitly supplied zero scores.
 
         Returns:
             dict[Candidate, float] | None: Scores of candidates with whitespace stripped and
@@ -429,13 +431,10 @@ class ScoreBallot(Ballot):
             [name for name, _ in scores_with_stripped_names], SourceWithAttribute(self, "scores")
         )
 
-        float_scores = {
+        return {
             name: 0.0 if math.isnan(score) else float(score)
             for name, score in scores_with_stripped_names
-            if include_zero_score or (score != 0 and not math.isnan(score))
         }
-        # empty dict is treated the same as no scores given
-        return float_scores or None
 
     def __eq__(self, other):
         if not isinstance(other, ScoreBallot):

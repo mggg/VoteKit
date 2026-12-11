@@ -183,5 +183,5 @@ def test_nan_df_scores_are_read_as_zero():
     profile = ScoreProfile(df=df, candidates=["A", "B"])
 
     np.testing.assert_array_equal(profile._matrix.scores, [[1.0, 0.0], [0.0, 0.0]])
-    assert profile.get_ballot(0).scores == {"A": 1.0}
-    assert profile.get_ballot(1).scores is None
+    assert profile.get_ballot(0).scores == {"A": 1.0, "B": 0.0}
+    assert profile.get_ballot(1).scores == {"A": 0.0, "B": 0.0}

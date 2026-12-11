@@ -151,8 +151,8 @@ def test_subtract_score_profiles_weights():
     for ballot in result.ballots:
         assert ballot.scores is not None
         weights[tuple(sorted(ballot.scores.items()))] = ballot.weight
-    assert weights[(("A", 2), ("B", 2))] == 3
-    assert weights[(("A", 1), ("C", 3))] == 2
+    assert weights[(("A", 2), ("B", 2), ("C", 0))] == 3
+    assert weights[(("A", 1), ("B", 0), ("C", 3))] == 2
 
 
 def test_subtract_score_profiles_removes_exhausted_ballot():
@@ -188,7 +188,7 @@ def test_subtract_score_profiles_matches_unscored_candidates():
     for ballot in result.ballots:
         assert ballot.scores is not None
         weights[tuple(sorted(ballot.scores.items()))] = ballot.weight
-    assert weights == {(("A", 2),): 2, (("A", 2), ("B", 1)): 1}
+    assert weights == {(("A", 2), ("B", 0)): 2, (("A", 2), ("B", 1)): 1}
 
 
 def test_subtract_score_profiles_zero_score_matches_unscored_candidate():
@@ -209,7 +209,7 @@ def test_subtract_score_profiles_zero_score_matches_unscored_candidate():
     for ballot in result.ballots:
         assert ballot.scores is not None
         weights[tuple(sorted(ballot.scores.items()))] = ballot.weight
-    assert weights == {(("A", 2),): 2, (("A", 2), ("B", 1)): 1}
+    assert weights == {(("A", 2), ("B", 0)): 2, (("A", 2), ("B", 1)): 1}
     assert result.candidates == base_profile.candidates
 
 

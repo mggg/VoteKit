@@ -15,7 +15,7 @@ def test_jitter_without_a_type_moves_exactly_one_score_by_the_max_step():
     transformed = profile.transform(JitterScores(jitter_type=None), rng=0)
 
     scores = [ballot.scores for ballot in transformed.ballots]
-    expected = [{"A": 3, "B": 1}, {"A": 1, "B": 1}, {"A": 2, "B": 2}, {"A": 2}]
+    expected = [{"A": 3, "B": 1}, {"A": 1, "B": 1}, {"A": 2, "B": 2}, {"A": 2, "B": 0}]
     assert len(scores) == len(expected)
     assert all(score in scores for score in expected)
 
@@ -94,7 +94,7 @@ def test_jitter_moves_an_unscored_candidate_up_and_stops_at_zero():
     transformed = profile.transform(JitterScores(), rng=0)
 
     scores = [ballot.scores for ballot in transformed.ballots]
-    expected = [None, {"A": 1}, {"B": 1}]
+    expected = [{"A": 0, "B": 0}, {"A": 1, "B": 0}, {"A": 0, "B": 1}]
     assert len(scores) == len(expected)
     assert all(score in scores for score in expected)
 

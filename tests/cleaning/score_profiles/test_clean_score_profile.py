@@ -25,7 +25,7 @@ def test_clean_profile_with_defaults():
     assert isinstance(adj_profile, CleanedScoreProfile)
     assert adj_profile.parent_profile == profile
     assert adj_profile.ballots == (
-        ScoreBallot(scores={"A": 2}, weight=1),
+        ScoreBallot(scores={"A": 2, "B": 0}, weight=1),
         ScoreBallot(scores={"A": 2, "B": 2}, weight=1),
     )
     assert adj_profile != profile
@@ -50,10 +50,10 @@ def test_clean_profile_change_defaults():
     assert adj_profile.parent_profile == profile
     assert set(adj_profile.ballots) == set(
         (
-            ScoreBallot(scores={"A": 2}, weight=1),
+            ScoreBallot(scores={"A": 2, "B": 0}, weight=1),
             ScoreBallot(scores={"A": 2, "B": 2}, weight=1),
-            ScoreBallot(weight=1),
-            ScoreBallot(scores={"B": 1}, weight=0),
+            ScoreBallot(scores={"A": 0, "B": 0}, weight=1),
+            ScoreBallot(scores={"A": 0, "B": 1}, weight=0),
         )
     )
 

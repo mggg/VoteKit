@@ -42,11 +42,11 @@ def test_score_to_ballot_dict():
 def test_score_ballot_dict_merges_zero_with_unscored():
     profile = ScoreProfile(
         ballots=[
-            ScoreBallot(scores={"A": 1, "B": 0}, include_zero_score=True, weight=2),
+            ScoreBallot(scores={"A": 1, "B": 0}, weight=2),
             ScoreBallot(scores={"A": 1}, weight=3),
         ]
     )
 
     ballot_weights = score_profile_to_ballot_dict(profile)
 
-    assert ballot_weights == {ScoreBallot(scores={"A": 1}): 5}
+    assert ballot_weights == {ScoreBallot(scores={"A": 1, "B": 0}): 5}

@@ -82,9 +82,11 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
     Store scored ballots with nonnegative scores and matrix-owned storage.
 
     Unscored candidates receive a score of zero; explicit zeros remain scored entries. Both
-    denote a candidate that received zero points so they are not distinguished. Candidates contains
-    every candidate on a ballot regardless of weight or score, but candidates_cast contains only
-    candidates with positive scores on positive-weight ballots.
+    denote a candidate that received zero points so they are not distinguished. Every candidate
+    has a score column, so a ballot read from the profile has a score for every candidate,
+    including zeros. Candidates contains every candidate on a ballot regardless of weight or
+    score, but candidates_cast contains only candidates with positive scores on positive-weight
+    ballots.
 
     Construction raises ValueError for negative scores, including scores on zero-weight ballots;
     election-specific limits are validated separately.
@@ -452,7 +454,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Returns:
             ScoreBallot: Ballot with the stored weight and voters, including zero-weight rows.
-                Zero scores are omitted, and a row of zeros has scores of None.
+                The ballot has a score for every candidate, including zeros.
 
         Raises:
             IndexError: The row is outside the profile.
@@ -898,14 +900,14 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
     def __to_score_csv_score_list(self, score_ballot: ScoreBallot) -> list[float | str]:
         """
-        Create CSV score cells, leaving missing scores blank.
+        Create CSV score cells in declared candidate order.
 
         Args:
             score_ballot (ScoreBallot): Ballot to export.
 
         Returns:
-            list[float | str]: Score cells in declared candidate order, with blanks for missing
-                scores.
+            list[float | str]: Score cells in declared candidate order; each candidate has a
+                positive score or 0.
         """
         if score_ballot.scores is not None:
             return [score_ballot.scores.get(c, "") for c in self.candidates]

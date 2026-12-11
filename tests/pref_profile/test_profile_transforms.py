@@ -352,6 +352,20 @@ def test_transform_on_some_voters_appends_a_new_score_column_after_the_profile_c
     assert list(transformed.to_df().columns) == ["B", "A", "C", "Voter Set", "Weight"]
 
 
+@pytest.mark.parametrize("probability", [1, 0.5])
+def test_transform_rejects_a_new_candidate_without_a_score_column(probability):
+    profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1, "B": 2}, weight=4)], candidates=["A", "B"]
+    )
+
+    class DeclaresC:
+        def transform_matrix(self, matrix, rng):
+            return replace(matrix, candidates=(*matrix.candidates, "C"))
+
+    with pytest.raises(ValueError, match=r"Missing columns: \['C'\]"):
+        profile.transform(DeclaresC(), probability, rng=0)
+
+
 def test_transform_rejects_transform_class_instead_of_an_instance(rank_profile):
     with pytest.raises(TransformContractError, match="profile_transform was given the class"):
         rank_profile.transform(RelabelCandidates)
@@ -1094,8 +1108,8 @@ def test_probability_one_transforms_and_keeps_a_zero_weight_score_row(
     )
 
     assert set(transformed.ballots) == {
-        ScoreBallot(scores={"A": 2.0}, weight=2.0),
-        ScoreBallot(scores={"B": 4.0}, weight=0.0),
+        ScoreBallot(scores={"A": 2.0, "B": 0.0}, weight=2.0),
+        ScoreBallot(scores={"A": 0.0, "B": 4.0}, weight=0.0),
     }
 
 
@@ -1123,8 +1137,8 @@ def test_sampling_keeps_a_zero_weight_row_unchanged(
 
     assert RankBallot(ranking=[{"B"}, {"A"}], weight=0) in ranked.ballots
     assert (frozenset({"A"}), frozenset({"B"})) not in {ballot.ranking for ballot in ranked.ballots}
-    assert ScoreBallot(scores={"B": 2}, weight=0) in scored.ballots
-    assert {"B": 4.0} not in [ballot.scores for ballot in scored.ballots]
+    assert ScoreBallot(scores={"A": 0, "B": 2}, weight=0) in scored.ballots
+    assert {"A": 0.0, "B": 4.0} not in [ballot.scores for ballot in scored.ballots]
 
 
 def test_per_voter_identity_map_keeps_a_zero_weight_row():
@@ -1427,12 +1441,26 @@ def test_map_rejects_an_invalid_new_candidate(new_cand):
         profile.map(lambda row, rng: [frozenset({new_cand})])
 
 
-class AddsCandidate:
+class AddsRankCandidate:
     def __init__(self, new_cand):
         self.new_cand = new_cand
 
-    def transform_matrix(self, matrix, rng):
+    def transform_matrix(self, matrix: RankMatrix, rng: np.random.Generator) -> RankMatrix:
         return replace(matrix, candidates=(*matrix.candidates, self.new_cand))
+
+
+class AddsScoreCandidate:
+    def __init__(self, new_cand):
+        self.new_cand = new_cand
+
+    def transform_matrix(self, matrix: ScoreMatrix, rng: np.random.Generator) -> ScoreMatrix:
+        # every score candidate needs a score column
+        return ScoreMatrix(
+            voter_weight_data=matrix.voter_weight_data,
+            scores=np.column_stack([matrix.scores, np.zeros(len(matrix))]),
+            score_columns=(*matrix.score_columns, self.new_cand),
+            candidates=(*matrix.candidates, self.new_cand),
+        )
 
 
 @pytest.mark.parametrize("new_cand", ["~", "a:b", -1])
@@ -1440,9 +1468,10 @@ def test_transform_rejects_an_invalid_new_candidate(new_cand):
     ranked = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
     scored = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1})], candidates=["A"])
 
-    for profile in (ranked, scored):
-        with pytest.raises(ValueError, match="candidates added by profile_transform"):
-            profile.transform(AddsCandidate(new_cand))
+    with pytest.raises(ValueError, match="candidates added by profile_transform"):
+        ranked.transform(AddsRankCandidate(new_cand))
+    with pytest.raises(ValueError, match="candidates added by profile_transform"):
+        scored.transform(AddsScoreCandidate(new_cand))
 
 
 def test_map_rejects_reserved_ranking_column_names(rank_profile):
@@ -1451,9 +1480,10 @@ def test_map_rejects_reserved_ranking_column_names(rank_profile):
 
 
 def test_transform_rejects_reserved_ranking_column_names(rank_profile, score_profile):
-    for profile in (rank_profile, score_profile):
-        with pytest.raises(ProfileError, match="name reserved for ranking columns"):
-            profile.transform(AddsCandidate("Ranking_100"))
+    with pytest.raises(ProfileError, match="name reserved for ranking columns"):
+        rank_profile.transform(AddsRankCandidate("Ranking_100"))
+    with pytest.raises(ProfileError, match="name reserved for ranking columns"):
+        score_profile.transform(AddsScoreCandidate("Ranking_100"))
 
 
 def test_map_does_not_warn_again_about_existing_str_and_int_candidates():
@@ -1578,9 +1608,11 @@ def test_transform_rejects_a_new_candidate_with_surrounding_whitespace():
     ranked = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
     scored = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1})], candidates=["A"])
 
-    for profile in (ranked, scored):
-        with pytest.raises(ValueError, match="' Q ' has surrounding whitespace.*profile_transform"):
-            profile.transform(AddsCandidate(" Q "))
+    match = "' Q ' has surrounding whitespace.*profile_transform"
+    with pytest.raises(ValueError, match=match):
+        ranked.transform(AddsRankCandidate(" Q "))
+    with pytest.raises(ValueError, match=match):
+        scored.transform(AddsScoreCandidate(" Q "))
 
 
 def edits_its_row_in_place(row, rng):

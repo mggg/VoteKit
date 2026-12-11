@@ -323,7 +323,12 @@ def test_sum_score_profiles_aligns_payloads_and_weights_without_dataframe_conver
 
         combined = sum_profiles(profiles)
 
-    assert combined.ballots == tuple(ballots)
+    assert combined.ballots == (
+        ScoreBallot(
+            scores={"A": 0, "B": 2, "unused": 0}, weight=Fraction(1, 3), voter_set={"Alice"}
+        ),
+        ScoreBallot(scores={"A": 3, "B": 1, "unused": 0}, weight=2.0, voter_set={"Bob"}),
+    )
     assert all(isinstance(ballot.weight, Fraction) for ballot in combined.ballots)
     assert combined.total_ballot_wt == Fraction(7, 3)
     assert set(combined.candidates) == {"A", "B", "unused"}
@@ -367,7 +372,7 @@ def test_sum_score_profiles_keeps_empty_profiles_and_missing_voters_aligned(
 
     assert combined.to_df().index.tolist() == [0, 1]
     assert [ballot.voter_set for ballot in combined.ballots] == [frozenset(), frozenset({"v"})]
-    assert combined.ballots[0] == ScoreBallot(scores={"A": 2})
+    assert combined.ballots[0] == ScoreBallot(scores={"A": 2, "unused": 0})
     assert set(combined.candidates) == {"A", "unused"}
 
     assert all_empty.ballots == ()
@@ -395,7 +400,7 @@ def test_score_sum_aligns_columns_and_uses_each_source_candidate_universe(
 
     assert combined.ballots == (
         ScoreBallot(scores={"A": 2, "B": 9}, weight=0),
-        ScoreBallot(scores={"A": 3}),
+        ScoreBallot(scores={"A": 3, "B": 0}),
         ScoreBallot(scores={"A": 1, "B": 4}),
     )
 

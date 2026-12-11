@@ -6,62 +6,51 @@ from votekit.ballot import Ballot, ScoreBallot
 
 
 @pytest.mark.parametrize("ballot_type", [Ballot, ScoreBallot])
-@pytest.mark.parametrize("include_zero_score", [False, True])
-def test_include_zero_score_controls_retention(ballot_type, include_zero_score):
+def test_zero_scores_are_kept(ballot_type):
     scores = {" A ": 3, " B ": 0, 2: -0.0}
-    ballot = ballot_type(
-        scores=scores,
-        include_zero_score=include_zero_score,
-        weight=Fraction(1, 3),
-        voter_set={"v"},
-    )
+    ballot = ballot_type(scores=scores, weight=Fraction(1, 3), voter_set={"v"})
 
     assert isinstance(ballot, ScoreBallot)
-    assert ballot.scores == ({"A": 3.0, "B": 0.0, 2: 0.0} if include_zero_score else {"A": 3.0})
+    assert ballot.scores == {"A": 3.0, "B": 0.0, 2: 0.0}
     assert ballot.weight == Fraction(1, 3)
     assert ballot.voter_set == frozenset({"v"})
     assert scores == {" A ": 3, " B ": 0, 2: -0.0}
 
 
+@pytest.mark.parametrize("ballot_type", [Ballot, ScoreBallot])
 @pytest.mark.parametrize("include_zero_score", [False, True])
-def test_nan_score_is_read_as_zero(include_zero_score):
-    ballot = ScoreBallot(scores={"A": 1, "B": float("nan")}, include_zero_score=include_zero_score)
+def test_include_zero_score_is_deprecated_and_does_nothing(ballot_type, include_zero_score):
+    with pytest.warns(
+        DeprecationWarning,
+        match=r"include_zero_score is deprecated as of VoteKit 3\.6\.0 and will be removed in "
+        r"VoteKit 3\.7\.0\. It no longer does anything",
+    ) as record:
+        ballot = ballot_type(scores={"A": 1, "B": 0}, include_zero_score=include_zero_score)
 
-    assert ballot.scores == ({"A": 1.0, "B": 0.0} if include_zero_score else {"A": 1.0})
-
-
-@pytest.mark.parametrize("include_zero_score", [False, True])
-@pytest.mark.parametrize("scores", [None, {}])
-def test_empty_scores_are_none(scores, include_zero_score):
-    ballot = ScoreBallot(scores=scores, include_zero_score=include_zero_score)
-
-    assert ballot.scores is None
-    assert ballot == ScoreBallot()
+    assert ballot == ScoreBallot(scores={"A": 1, "B": 0})
+    assert len(record) == 1
+    assert record[0].filename == __file__
 
 
-def test_all_zero_scores_are_none_by_default():
-    ballot = ScoreBallot(scores={"A": 0})
+def test_nan_score_is_read_as_zero():
+    ballot = ScoreBallot(scores={"A": 1, "B": float("nan")})
 
-    assert ballot.scores is None
-    assert ballot == ScoreBallot()
-    assert ScoreBallot(scores={"A": 0}, include_zero_score=True).scores == {"A": 0.0}
+    assert ballot.scores == {"A": 1.0, "B": 0.0}
 
 
-def test_default_zero_score_is_omitted_and_matches_unscored_candidate():
+@pytest.mark.parametrize("scores", [None, {}, {"A": 0}])
+def test_default_preserves_empty_and_all_zero_scores(scores):
+    ballot = ScoreBallot(scores=scores)
+
+    assert ballot.scores == scores
+
+
+def test_zero_score_is_distinct_from_unscored_candidate_on_a_ballot():
     zeroed = ScoreBallot(scores={"A": 1, "B": 0})
     unscored = ScoreBallot(scores={"A": 1})
 
-    assert zeroed.scores == {"A": 1.0}
-    assert zeroed == unscored
-    assert len({zeroed, unscored}) == 1
-
-
-def test_kept_zero_score_is_distinct_from_unscored_candidate():
-    kept = ScoreBallot(scores={"A": 1, "B": 0}, include_zero_score=True)
-    unscored = ScoreBallot(scores={"A": 1})
-
-    assert kept != unscored
-    assert len({kept, unscored}) == 2
+    assert zeroed != unscored
+    assert len({zeroed, unscored}) == 2
 
 
 def test_ballot_init():
@@ -78,7 +67,7 @@ def test_init_from_parent_class():
 
     assert isinstance(b.scores, dict)
     assert isinstance(b.scores["A"], float)
-    assert b.scores == {"A": 3.0}
+    assert b.scores == {"A": 3.0, "B": 0.0}
 
     assert isinstance(b.weight, float)
     assert b.weight == 2.0

@@ -1,3 +1,4 @@
+import warnings
 from typing import assert_type
 
 import pandas as pd
@@ -251,15 +252,24 @@ def test_unset_ranking_length_infers_length_for_factory_and_explicit_profile(
 
 
 @pytest.mark.parametrize(
-    "profile_type, ballot",
-    [(RankProfile, RankBallot(ranking=[{"A"}])), (ScoreProfile, ScoreBallot(scores={"A": 1}))],
+    "profile_type, ballot, read_back",
+    [
+        (RankProfile, RankBallot(ranking=[{"A"}]), RankBallot(ranking=[{"A"}])),
+        (
+            ScoreProfile,
+            ScoreBallot(scores={"A": 1}),
+            ScoreBallot(scores={"A": 1, "unused": 0}),
+        ),
+    ],
 )
-def test_ballot_construction_normalizes_declared_candidates_before_membership(profile_type, ballot):
+def test_ballot_construction_normalizes_declared_candidates_before_membership(
+    profile_type, ballot, read_back
+):
     profile = profile_type(ballots=[ballot], candidates=[" A ", " unused "])
 
     assert profile.candidates == profile._matrix.candidates == ("A", "unused")
     assert profile.candidates_cast == ("A",)
-    assert profile.ballots == (ballot,)
+    assert profile.ballots == (read_back,)
 
 
 @pytest.mark.parametrize("profile_type", [RankProfile, ScoreProfile])
@@ -305,3 +315,41 @@ def test_cleaned_profile_retains_parent_indices_in_matrix(cleaned_type, profile_
     assert cleaned.to_df().index.tolist() == [1]
     assert cleaned._matrix.to_df().index.tolist() == [1]
     assert cleaned.copy().to_df().index.tolist() == [1]
+
+
+@pytest.mark.parametrize(
+    "make_profile, profile_type",
+    [
+        (lambda **kwargs: PreferenceProfile(**kwargs), PreferenceProfile),
+        (
+            lambda **kwargs: PreferenceProfile(ballots=[RankBallot(ranking=["A"])], **kwargs),
+            RankProfile,
+        ),
+        (lambda **kwargs: RankProfile(ballots=[RankBallot(ranking=["A"])], **kwargs), RankProfile),
+    ],
+)
+@pytest.mark.parametrize("include_zero_score", [False, True])
+def test_include_zero_score_on_a_profile_is_deprecated_and_does_nothing(
+    make_profile, profile_type, include_zero_score
+):
+    with pytest.warns(
+        DeprecationWarning,
+        match=r"include_zero_score is deprecated as of VoteKit 3\.6\.0 and will be removed in "
+        r"VoteKit 3\.7\.0\. It no longer does anything",
+    ) as record:
+        profile = make_profile(include_zero_score=include_zero_score)
+
+    assert type(profile) is profile_type
+    if profile_type is not PreferenceProfile:
+        assert profile == make_profile()
+    assert len(record) == 1
+    assert record[0].filename == __file__
+
+
+def test_profiles_and_ballots_do_not_warn_without_include_zero_score():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        PreferenceProfile()
+        RankProfile(ballots=[RankBallot(ranking=["A"])])
+        ScoreProfile(ballots=[ScoreBallot(scores={"A": 1, "B": 0})])
+        Ballot(scores={"A": 1, "B": 0})
