@@ -638,7 +638,9 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         if unselected_matrix is not None and len(unselected_matrix):
             result_matrix = _concatenate_score_matrices(
-                [unselected_matrix, transformed_matrix], transformed_matrix.candidates
+                [unselected_matrix, transformed_matrix],
+                self._matrix.candidates,
+                self._matrix.score_columns,
             )
         else:
             result_matrix = transformed_matrix
@@ -777,11 +779,19 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         if unselected_matrix is not None and len(unselected_matrix):
             existing_cands = set(self.candidates)
-            candidates = self.candidates + tuple(
+            new_cands = tuple(
                 cand for cand in transformed_matrix.candidates if cand not in existing_cands
             )
+            candidates = self.candidates + new_cands
+
+            existing_cols = set(self._matrix.score_columns)
+            new_cols = tuple(
+                col for col in transformed_matrix.score_columns if col not in existing_cols
+            )
+            score_columns = self._matrix.score_columns + new_cols
+
             result_matrix = _concatenate_score_matrices(
-                [unselected_matrix, transformed_matrix], candidates
+                [unselected_matrix, transformed_matrix], candidates, score_columns
             )
         else:
             result_matrix = transformed_matrix

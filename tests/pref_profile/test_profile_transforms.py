@@ -280,6 +280,78 @@ def test_transform_adds_a_new_score_column_and_its_candidate():
     assert profile.transform(ScoresC()).candidates == ("A", "B", "C")
 
 
+@pytest.fixture
+def column_cands_order_diff_profile() -> ScoreProfile:
+    df = pd.DataFrame({"B": [2.0], "A": [1.0], "Voter Set": [set()], "Weight": [10.0]})
+    df.index.name = "Ballot Index"
+    return ScoreProfile(df=df, candidates=["A", "B"])
+
+
+@pytest.mark.parametrize("probability", [1, 0.5])
+def test_map_keeps_the_profile_score_column_order(column_cands_order_diff_profile, probability):
+    mapped = column_cands_order_diff_profile.map(lambda scores, rng: scores, probability, rng=0)
+
+    assert mapped.candidates == ("A", "B")
+    assert list(mapped.to_df().columns) == ["B", "A", "Voter Set", "Weight"]
+    assert set(mapped.ballots) == {ScoreBallot(scores={"A": 1.0, "B": 2.0}, weight=10.0)}
+
+
+def test_transform_on_some_voters_keeps_the_profile_score_column_order(
+    column_cands_order_diff_profile,
+):
+    class ReversesColumns:
+        def transform_matrix(self, matrix, rng):
+            return ScoreMatrix(
+                voter_weight_data=matrix.voter_weight_data,
+                scores=matrix.scores[:, ::-1],
+                score_columns=matrix.score_columns[::-1],
+                candidates=matrix.candidates,
+            )
+
+    transformed = column_cands_order_diff_profile.transform(ReversesColumns(), 0.5, rng=0)
+
+    assert transformed.candidates == ("A", "B")
+    assert list(transformed.to_df().columns) == ["B", "A", "Voter Set", "Weight"]
+    assert set(transformed.ballots) == {ScoreBallot(scores={"A": 1.0, "B": 2.0}, weight=10.0)}
+
+
+def test_transform_on_every_voter_takes_the_profile_transform_score_column_order(
+    column_cands_order_diff_profile,
+):
+    class ReversesColumns:
+        def transform_matrix(self, matrix, rng):
+            return ScoreMatrix(
+                voter_weight_data=matrix.voter_weight_data,
+                scores=matrix.scores[:, ::-1],
+                score_columns=matrix.score_columns[::-1],
+                candidates=matrix.candidates,
+            )
+
+    transformed = column_cands_order_diff_profile.transform(ReversesColumns())
+
+    assert transformed.candidates == ("A", "B")
+    assert list(transformed.to_df().columns) == ["A", "B", "Voter Set", "Weight"]
+    assert set(transformed.ballots) == {ScoreBallot(scores={"A": 1.0, "B": 2.0}, weight=10.0)}
+
+
+def test_transform_on_some_voters_appends_a_new_score_column_after_the_profile_columns(
+    column_cands_order_diff_profile,
+):
+    class ScoresC:
+        def transform_matrix(self, matrix, rng):
+            return ScoreMatrix(
+                voter_weight_data=matrix.voter_weight_data,
+                scores=np.column_stack([matrix.scores, np.full(len(matrix), 3.0)]),
+                score_columns=(*matrix.score_columns, "C"),
+                candidates=(*matrix.candidates, "C"),
+            )
+
+    transformed = column_cands_order_diff_profile.transform(ScoresC(), 0.5, rng=0)
+
+    assert transformed.candidates == ("A", "B", "C")
+    assert list(transformed.to_df().columns) == ["B", "A", "C", "Voter Set", "Weight"]
+
+
 def test_transform_rejects_transform_class_instead_of_an_instance(rank_profile):
     with pytest.raises(TransformContractError, match="profile_transform was given the class"):
         rank_profile.transform(RelabelCandidates)

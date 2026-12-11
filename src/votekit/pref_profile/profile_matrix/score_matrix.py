@@ -465,33 +465,39 @@ class ScoreMatrix:
 def _concatenate_score_matrices(
     matrices: Sequence[ScoreMatrix],
     candidates: tuple[Candidate, ...],
+    score_column_order: tuple[Candidate, ...],
 ) -> ScoreMatrix:
     """
-    Concatenate score rows, aligning columns to the combined candidate universe.
+    Concatenate score rows, aligning columns to the score column order.
 
-    The output columns are ``candidates``, with NaN (unscored) where a matrix lacks a column.
+    The output columns are ``score_column_order``, with NaN (unscored) where a matrix lacks a
+    column.
 
     Args:
         matrices (Sequence[ScoreMatrix]): Nonempty sequence of matrices in source row order.
-        candidates (tuple[Candidate, ...]): Output column order and candidate universe.
+        candidates (tuple[Candidate, ...]): Candidate universe of the output matrix.
+        score_column_order (tuple[Candidate, ...]): Output score column order. Must include every
+            score column of ``matrices``, and every entry must be in ``candidates``.
 
     Returns:
         ScoreMatrix: Owned combined arrays with reset labels.
     """
     data = _concatenate_voter_weight_data([matrix.voter_weight_data for matrix in matrices])
-    scores = np.full((len(data), len(candidates)), np.nan)
-    candidate_columns = {candidate: column for column, candidate in enumerate(candidates)}
+    column_positions = {
+        score_column: col_idx for col_idx, score_column in enumerate(score_column_order)
+    }
+    scores = np.full((len(data), len(column_positions)), np.nan)
 
     offset = 0
     for matrix in matrices:
         end = offset + len(matrix)
         for column, candidate in enumerate(matrix.score_columns):
-            scores[offset:end, candidate_columns[candidate]] = matrix.scores[:, column]
+            scores[offset:end, column_positions[candidate]] = matrix.scores[:, column]
         offset = end
 
     return ScoreMatrix(
         voter_weight_data=data,
         scores=scores,
-        score_columns=candidates,
+        score_columns=score_column_order,
         candidates=candidates,
     )

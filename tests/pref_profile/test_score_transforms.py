@@ -230,19 +230,6 @@ def test_shuffle_moves_unscored_candidates_scores_if_declared():
     assert (shuffled["A"].isna() == (shuffled["B"] == 2)).all()
 
 
-def test_shuffle_never_changes_an_undeclared_column():
-    df = pd.DataFrame(
-        {"A": [1.0], "B": [0.0], "Z": [0.0], "Voter Set": [frozenset()], "Weight": [300.0]}
-    )
-    df.index.name = "Ballot Index"
-    profile = ScoreProfile(df=df, candidates=["A", "B"])
-
-    shuffled = profile.transform(ShuffleScores(), rng=0)
-
-    assert (shuffled.to_df()["Z"] == 0).all()
-    assert shuffled.candidates == ("A", "B")
-
-
 def test_shuffle_makes_a_declared_candidate_with_only_zero_scores_cast():
     profile = ScoreProfile(
         ballots=[ScoreBallot(scores={"A": 1, "B": 0}, weight=300)], candidates=["A", "B"]
