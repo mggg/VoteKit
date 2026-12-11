@@ -25,6 +25,7 @@ from votekit.constants import (
     END_OF_RANKING_SET,
     FLOAT_DECIMAL_PLACES,
 )
+from votekit.exceptions import ProfileError
 from votekit.types import Candidate, CandidateNumericDict, Numeric
 
 COLOR_LIST = [
@@ -1112,10 +1113,10 @@ def sort_candidates_pseudo_lexicographically(candidates: Iterable[Candidate]) ->
         returns [1, "01", "1", "1.1", "2", 3, "A"]
 
     Args:
-        candidates (Sequence[Candidate]): list of candidates to sort
+        candidates (Iterable[Candidate]): Candidates to sort.
 
     Returns:
-        tuple[Candidate,...]: sorted candidates
+        list[Candidate]: Sorted candidates.
 
     """
     candidates = list(candidates)
@@ -1142,7 +1143,7 @@ def sort_candidates_pseudo_lexicographically(candidates: Iterable[Candidate]) ->
             elif isinstance(cand, int):
                 return (0, cand, "")
             else:
-                if cand.isdigit():
+                if cand.isdecimal():
                     str_as_int_cand = int(cand)
                     return (0, str_as_int_cand, cand)
                 elif is_float(cand):
@@ -1215,31 +1216,33 @@ VariableName: TypeAlias = str
 
 
 def _validate_candidate_names(
-    candidates: Iterable[Candidate], context: SourceWithAttribute | VariableName
+    candidates: Iterable[Candidate],
+    context: SourceWithAttribute | VariableName,
+    *,
+    require_stripped_names: bool = False,
 ) -> None:
     """
-    Ensure the candidates are strings or non-negative integers without reserved characters.
+    Validate candidate names and warn when a decimal string and an integer name coincide.
 
     Args:
-        candidates (Sequence[Candidate]): candidates to validate. Can be candidates cast in df or
-            ballots. Or, the candidates defined at the profile level.
-        context (SourceWithAttribute | VariableName): The source of candidates to validate. Gives
-            the error messages context.
+        candidates (Iterable[Candidate]): Names to check, with whitespace preserved as supplied.
+        context (SourceWithAttribute | VariableName): Source of the names for error messages.
+        require_stripped_names (bool, optional): Reject surrounding whitespace. Transforms
+            require this because decoding a ballot strips its names while the matrix retains
+            them as supplied. Defaults to False.
 
     Raises:
-        TypeError: Candidate must be a string or integer.
-        TypeError: Candidate must be a non-negative integer.
-        TypeError: Candidate cannot be a boolean. Could conflict with other integer
-            candidates.
-        ValueError: Candidate cannot be '~'. Its a reserved character.
-        ValueError: Candidate cannot contain ':'. Its a reserved character.
-        UserWarning: Candidate collision has occurred between a str and int candidate where
-            when casted to to other candidate's type, they are equivalent. Those candidates
-            will be treated as separate candidates.
-
+        TypeError: The collection is a bare string or a candidate is a boolean or a type
+            other than a string or integer.
+        ValueError: A candidate is a negative integer, is "~", or contains ":".
+        ValueError: A name has surrounding whitespace and ``require_stripped_names`` is True.
+        ProfileError: A candidate name is reserved for a ranking column.
+        UserWarning: A decimal string represents an integer candidate in the collection.
+            The two names identify distinct candidates.
     """
     if isinstance(candidates, str):
         raise TypeError("Candidates cannot be a string. Wrap string in list.")
+
     candidates = list(candidates)
 
     if "~" in candidates:
@@ -1248,30 +1251,57 @@ def _validate_candidate_names(
             " '~' is a reserved character and cannot be used for"
             " candidate names."
         )
-    if any(isinstance(cand, str) and ":" in cand for cand in candidates):
-        raise ValueError(
-            f"':' found in {context} {candidates}. ':' is a reserved character"
-            " and cannot be used in candidate names."
-        )
-    if any(not isinstance(cand, (str, int)) for cand in candidates):
-        raise TypeError(
-            f"Non-string/integer candidate(s) found in {context} {candidates}."
-            " Candidates can only be strings or integers."
-        )
-    if any(cand < 0 for cand in candidates if isinstance(cand, int)):
-        raise ValueError(
-            f"Negative integer candidate(s) found in {context} {candidates}. Must be non-negative."
-        )
-    if any(isinstance(cand, bool) for cand in candidates):
-        raise TypeError(
-            f"Boolean candidate(s) found in {context} {candidates}. Could"
-            " collide with other integer candidates. Change to 0 or 1."
-        )
 
-    str_cands = {cand for cand in candidates if isinstance(cand, str)}
-    int_cands = {cand for cand in candidates if isinstance(cand, int)}
+    str_cands: set[str] = set()
+    int_cands: set[int] = set()
+    for cand in candidates:
+        if isinstance(cand, str):
+            if ":" in cand:
+                raise ValueError(
+                    f"':' found in {context} {candidates}. ':' is a reserved character"
+                    " and cannot be used in candidate names."
+                )
+
+            if (
+                cand.startswith(RANKING_COLUMN_PREFIX)
+                and cand[len(RANKING_COLUMN_PREFIX) :].isdecimal()
+            ):
+                raise ProfileError(
+                    f"{cand} is a name reserved for ranking columns, it cannot be used as a "
+                    "candidate name."
+                )
+
+            if require_stripped_names and cand.strip() != cand:
+                raise ValueError(
+                    f"Candidate {cand!r} has surrounding whitespace in {context}."
+                    " Strip candidate names before adding them."
+                )
+
+            str_cands.add(cand)
+            continue
+
+        if not isinstance(cand, int):
+            raise TypeError(
+                f"Non-string/integer candidate(s) found in {context} {candidates}."
+                " Candidates can only be strings or integers."
+            )
+
+        if cand < 0:
+            raise ValueError(
+                f"Negative integer candidate(s) found in {context} {candidates}."
+                " Must be non-negative."
+            )
+
+        if isinstance(cand, bool):
+            raise TypeError(
+                f"Boolean candidate(s) found in {context} {candidates}. Could"
+                " collide with other integer candidates. Change to 0 or 1."
+            )
+
+        int_cands.add(cand)
+
     collisions = {
-        str_cand for str_cand in str_cands if str_cand.isdigit() and int(str_cand) in int_cands
+        str_cand for str_cand in str_cands if str_cand.isdecimal() and int(str_cand) in int_cands
     }
     if collisions:
         warnings.warn(

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import csv
 import io
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
+from numbers import Real
 from os import PathLike
 from pathlib import Path
 from typing import Self, cast
@@ -18,7 +19,7 @@ from votekit._df_schema import (
 )
 from votekit.ballot import Ballot, ScoreBallot
 from votekit.constants import EMPTY_VOTER_SET
-from votekit.exceptions import ProfileError
+from votekit.exceptions import ProfileError, TransformContractError
 from votekit.pref_profile.csv_utils import (
     _parse_ballot_from_score_csv,
     _parse_profile_data_from_score_csv,
@@ -27,9 +28,25 @@ from votekit.pref_profile.csv_utils import (
 from votekit.pref_profile.pref_profile._candidate_names import _normalize_unique_candidates
 from votekit.pref_profile.pref_profile.preference_profile import PreferenceProfile
 from votekit.pref_profile.profile_matrix import ScoreMatrix
+from votekit.pref_profile.profile_matrix.score_matrix import _concatenate_score_matrices
+from votekit.pref_profile.profile_transform.protocol import (
+    ProfileTransform,
+    ScoreRowTransformFn,
+    ScoresRow,
+)
+from votekit.pref_profile.profile_transform.transform import (
+    _build_score_matrix,
+    _validate_profile_transform,
+    _validate_row_transform_fn,
+    _validate_scores,
+)
+from votekit.pref_profile.profile_transform.transform_utils import (
+    _int_weights,
+    _validate_one_voter_per_unit_weight,
+)
 from votekit.pref_profile.utils import _subtract_score_profiles, _sum_score_profiles
 from votekit.types import Candidate, Numeric
-from votekit.utils import sort_candidates_pseudo_lexicographically
+from votekit.utils import _validate_candidate_names, sort_candidates_pseudo_lexicographically
 
 
 def _normalize_score_df_candidates(
@@ -485,6 +502,314 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 weights.
         """
         return _subtract_score_profiles(self, other)
+
+    def map(
+        self,
+        row_transform_fn: ScoreRowTransformFn,
+        per_voter_probability: float | Callable[[ScoresRow], float] = 1.0,
+        *,
+        apply_by_ballot_type: bool = False,
+        group_ballots: bool = True,
+        rng: int | np.random.Generator | None = None,
+    ) -> ScoreProfile:
+        """
+        Apply a function to each ballot's scores in the profile with some probability.
+
+        ``row_transform_fn`` is called as ``row_transform_fn(row, rng)``. ``row`` is the ballot's
+        scores given as a 1D float array, one score per score column of ``to_df()``, with NaN
+        meaning unscored. ``rng`` is the random noise generator made from this call's ``rng``. A
+        deterministic function still accepts ``rng`` but ignores it. To pass extra arguments to
+        ``row_transform_fn``, curry them first.
+
+        For example,
+            ``profile.map(functools.partial(row_transform_fn, candidate="A"))``
+
+        You may edit and return the supplied row. If you return your own array, keep its contents
+        stable until ``map()`` returns. If you reuse a work buffer, return ``buffer.copy()``.
+
+        The ``row_transform_fn`` can be applied per ballot type or per voter. If
+        ``apply_by_ballot_type`` is True, the profile's ballots are grouped by their scores and the
+        function is applied to each group. If False, the function is applied to each unit of
+        weight in the profile where each unit of weight is one voter.
+
+        ``per_voter_probability`` selects the voters to map, leaving the others unchanged.
+        A probability of 1 maps every row including zero-weight ballots. A probability of 0 returns
+        the profile unchanged. Otherwise, each voter is selected independently with the given
+        probability. If a row's voter set is non-empty, the voter sets will be partitioned into
+        selected and unselected voters.
+
+        Mapped scores only need to form a valid profile. Candidate(s) given a positive score by
+        ``row_transform_fn`` are appended to the profile's candidates.
+
+        Args:
+            row_transform_fn (ScoreRowTransformFn): Function applied to each selected ballot's
+                scores.
+            per_voter_probability (float | Callable[[NDArray], float], optional): Probability that
+                each voter is mapped. A float applies to all voters. A callable is evaluated once
+                per scores row. Defaults to 1.0.
+            apply_by_ballot_type (bool, optional): Applies ``row_transform_fn`` once per unique
+                set of scores rather than once per voter. Defaults to False.
+            group_ballots (bool, optional): Whether to group the resulting profile by ballot type.
+                Defaults to True.
+            rng (int | np.random.Generator, optional): Seed or generator for voter selection,
+                voter set sampling, and ``row_transform_fn``. Defaults to None.
+
+        Returns:
+            ScoreProfile: The transformed profile, including unselected voters.
+
+        Raises:
+            TypeError: Scalar probability is not a real number.
+            ValueError: Scalar probability lies outside [0, 1], or the probability function returns
+                a value outside [0, 1].
+            ValueError: Profile has non-integral weights when voters are sampled or
+                ``apply_by_ballot_type`` is False.
+            ValueError: A row's non-empty voter set does not match its weight when voters are
+                sampled or ``apply_by_ballot_type`` is False.
+            TransformContractError: ``row_transform_fn`` is not a function that accepts ``row``
+                and ``rng``.
+            TransformContractError: ``row_transform_fn`` returns scores that are not one
+                non-negative number per score column.
+        """
+        _validate_row_transform_fn(row_transform_fn)
+
+        if not callable(per_voter_probability):
+            if isinstance(per_voter_probability, bool) or not isinstance(
+                per_voter_probability, Real
+            ):
+                raise TypeError(
+                    "per_voter_probability must be a real number, received"
+                    f" {type(per_voter_probability)}."
+                )
+            if not 0 <= float(per_voter_probability) <= 1:
+                raise ValueError(
+                    f"per_voter_probability must lie in [0, 1], received {per_voter_probability}."
+                )
+
+        if len(self._matrix) == 0 or per_voter_probability == 0:
+            return self
+
+        if (per_voter_probability != 1) or not apply_by_ballot_type:
+            _validate_one_voter_per_unit_weight(self._matrix)
+
+        rng = np.random.default_rng(rng)
+
+        if per_voter_probability == 1:
+            selected_matrix, unselected_matrix = self._matrix, None
+        else:
+            int_weights = _int_weights(self._matrix.voter_weight_data)
+            probabilities = (
+                [per_voter_probability(scores) for scores in self._matrix.scores]
+                if callable(per_voter_probability)
+                else per_voter_probability
+            )
+            try:
+                probability_array = np.asarray(probabilities, dtype=np.float64)
+                if callable(per_voter_probability) and probability_array.shape != (
+                    len(self._matrix),
+                ):
+                    raise ValueError(
+                        "per_voter_probability must return a real number that lies in [0,1] for"
+                        " every ballot. Check your per_voter_probability callable."
+                    )
+                weight_selected = rng.binomial(int_weights, probability_array)
+            except (TypeError, ValueError) as error:
+                raise type(error)(
+                    "per_voter_probability must return a real number that lies in [0,1] for every"
+                    " ballot. Check your per_voter_probability callable."
+                ) from error
+            selected_matrix, unselected_matrix = self._matrix._apply_bin_mask(
+                weight_selected, rng_func=rng
+            )
+
+        if apply_by_ballot_type:
+            selected_matrix = selected_matrix.group_ballots()
+        else:
+            selected_matrix = selected_matrix._split_into_unit_weight_rows()
+
+        scores_rows = [
+            _validate_scores(row_transform_fn(scores, rng), selected_matrix, scores_idx)
+            for scores_idx, scores in enumerate(selected_matrix.scores.copy())
+        ]
+        transformed_matrix = _build_score_matrix(scores_rows, selected_matrix)
+
+        if unselected_matrix is not None and len(unselected_matrix):
+            result_matrix = _concatenate_score_matrices(
+                [unselected_matrix, transformed_matrix],
+                transformed_matrix.candidates,
+                keep_undeclared_columns=True,
+            )
+        else:
+            result_matrix = transformed_matrix
+
+        if group_ballots:
+            result_matrix = result_matrix.group_ballots()
+        return ScoreProfile._from_matrix(result_matrix)
+
+    def transform(
+        self,
+        profile_transform: ProfileTransform[ScoreMatrix],
+        per_voter_probability: float | Callable[[ScoresRow], float] = 1.0,
+        *,
+        group_ballots: bool = True,
+        rng: int | np.random.Generator | None = None,
+    ) -> ScoreProfile:
+        """
+        Apply a ProfileTransform to the profile's matrix with some probability.
+
+        ``profile_transform`` is called as ``profile_transform.transform_matrix(matrix, rng)``.
+        ``matrix`` is the ScoreMatrix of the selected voters' scores. ``rng`` is the random noise
+        generator made from this call's ``rng``. See
+        :class:`~votekit.pref_profile.profile_transform.ProfileTransform` for how transformed
+        and unselected rows are combined.
+
+        ``per_voter_probability`` selects the voters to transform, leaving the others unchanged.
+        A probability of 1 transforms every ballot including zero-weight ballots. A probability of
+        0 returns the profile unchanged. Otherwise, each voter is selected independently with the
+        given probability. If a row's voter set is non-empty, the voter sets will be partitioned
+        into selected and unselected voters.
+
+        Transformed scores only need to form a valid profile. Candidate(s) added by
+        ``profile_transform`` are appended to the profile's candidates.
+
+        Args:
+            profile_transform (ProfileTransform[ScoreMatrix]): Transform applied to the selected
+                voters' scores.
+            per_voter_probability (float | Callable[[NDArray], float], optional): Probability that
+                each voter is transformed. A float applies to all voters. A callable is evaluated
+                once per scores row. Defaults to 1.0.
+            group_ballots (bool, optional): Whether to group the resulting profile by ballot type.
+                Defaults to True.
+            rng (int | np.random.Generator, optional): Seed or generator for voter selection,
+                voter set sampling, and ``profile_transform``. Defaults to None.
+
+        Returns:
+            ScoreProfile: The transformed profile, including unselected voters.
+
+        Raises:
+            TypeError: Scalar probability is not a real number.
+            ValueError: Scalar probability lies outside [0, 1], or the probability function returns
+                a value outside [0, 1].
+            TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
+            ValueError: The transform adds an invalid candidate name, such as "~", a name
+                containing ":", or a negative integer.
+            ProfileError: The result adds a name reserved for ranking columns.
+            ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
+            ValueError: The result has duplicate candidates.
+            ValueError: Profile has non-integral weights when voters are sampled.
+            ValueError: A row's non-empty voter set does not match its weight when voters are
+                sampled.
+            ProfileError: The transformed weights cannot be combined with the profile's weights.
+            TransformContractError: ``profile_transform`` is not a ProfileTransform instance, or
+                does not return a ScoreMatrix.
+        """
+        _validate_profile_transform(profile_transform)
+
+        if not callable(per_voter_probability):
+            if isinstance(per_voter_probability, bool) or not isinstance(
+                per_voter_probability, Real
+            ):
+                raise TypeError(
+                    "per_voter_probability must be a real number, received"
+                    f" {type(per_voter_probability)}."
+                )
+            if not 0 <= float(per_voter_probability) <= 1:
+                raise ValueError(
+                    f"per_voter_probability must lie in [0, 1], received {per_voter_probability}."
+                )
+
+        if len(self._matrix) == 0 or per_voter_probability == 0:
+            return self
+
+        if per_voter_probability != 1:
+            _validate_one_voter_per_unit_weight(self._matrix)
+
+        rng = np.random.default_rng(rng)
+
+        if per_voter_probability == 1:
+            selected_matrix, unselected_matrix = self._matrix, None
+        else:
+            int_weights = _int_weights(self._matrix.voter_weight_data)
+            probabilities = (
+                [per_voter_probability(scores) for scores in self._matrix.scores]
+                if callable(per_voter_probability)
+                else per_voter_probability
+            )
+            try:
+                probability_array = np.asarray(probabilities, dtype=np.float64)
+                if callable(per_voter_probability) and probability_array.shape != (
+                    len(self._matrix),
+                ):
+                    raise ValueError(
+                        "per_voter_probability must return a real number that lies in [0,1] for"
+                        " every ballot. Check your per_voter_probability callable."
+                    )
+                weight_selected = rng.binomial(int_weights, probability_array)
+            except (TypeError, ValueError) as error:
+                raise type(error)(
+                    "per_voter_probability must return a real number that lies in [0,1] for every"
+                    " ballot. Check your per_voter_probability callable."
+                ) from error
+            selected_matrix, unselected_matrix = self._matrix._apply_bin_mask(
+                weight_selected, rng_func=rng
+            )
+
+        transformed_matrix = profile_transform.transform_matrix(selected_matrix, rng)
+        if not isinstance(transformed_matrix, ScoreMatrix):
+            raise TransformContractError(
+                f"profile_transform must return a ScoreMatrix, got {type(transformed_matrix)}."
+            )
+
+        # the profile is already valid, so only the candidates profile_transform returns are checked
+        if len(set(transformed_matrix.candidates)) != len(transformed_matrix.candidates):
+            raise ValueError(
+                "All candidates must be unique. Two or more candidates have the same identity after"
+                " transform."
+            )
+        # validate candidates with non-positive score or on zero-weight ballots
+        cands_to_check = (*transformed_matrix.candidates, *transformed_matrix.score_columns)
+        _validate_candidate_names(
+            cands_to_check, "the candidates added by profile_transform", require_stripped_names=True
+        )
+
+        transformed_matrix._validate_score_columns()
+
+        if unselected_matrix is not None and len(unselected_matrix):
+            existing_cands = set(self.candidates)
+            candidates = self.candidates + tuple(
+                cand for cand in transformed_matrix.candidates if cand not in existing_cands
+            )
+            result_matrix = _concatenate_score_matrices(
+                [unselected_matrix, transformed_matrix], candidates, keep_undeclared_columns=True
+            )
+        else:
+            result_matrix = transformed_matrix
+
+        if group_ballots:
+            result_matrix = result_matrix.group_ballots()
+        return ScoreProfile._from_matrix(result_matrix)
+
+    def where(self, row: pd.Series) -> pd.Index:
+        """
+        Find the ballots with given scores, by their Ballot Index.
+
+        Args:
+            row (pd.Series): A row of ``to_df()``, or any mapping from the score columns to
+                scores, with NaN for unscored. Other entries, such as Weight and Voter Set, are
+                ignored.
+
+        Returns:
+            pd.Index: Ballot Index of each ballot with exactly these scores, in profile order.
+                NaN matches NaN.
+
+        Raises:
+            KeyError: ``row`` lacks one of the profile's score columns.
+        """
+        scores = np.array([row[column] for column in self._matrix.score_columns], dtype=float)
+        row_idxs = self._matrix.where(scores)
+
+        ballot_index = self._matrix.voter_weight_data.ballot_index
+        labels = row_idxs if ballot_index is None else ballot_index[row_idxs]
+        return pd.Index(labels, name=BALLOT_INDEX_NAME)
 
     def group_ballots(self) -> ScoreProfile:
         """

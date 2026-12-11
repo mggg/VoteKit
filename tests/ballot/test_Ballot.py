@@ -5,6 +5,22 @@ import numpy as np
 import pytest
 
 from votekit.ballot import Ballot, RankBallot, ScoreBallot
+from votekit.exceptions import ProfileError
+
+
+@pytest.mark.parametrize("name", ["Ranking_1", " Ranking_0 ", "Ranking_٠٢"])
+def test_ballots_reject_reserved_ranking_column_names(name):
+    with pytest.raises(ProfileError, match="name reserved for ranking columns"):
+        RankBallot(ranking=[{"A", name}])
+
+    with pytest.raises(ProfileError, match="name reserved for ranking columns"):
+        ScoreBallot(scores={name: 0})
+
+
+@pytest.mark.parametrize("name", ["Ranking_", "Ranking_1A", "A_Ranking_1"])
+def test_ballots_allow_names_that_only_resemble_ranking_columns(name):
+    assert RankBallot(ranking=[name]).ranking == (frozenset({name}),)
+    assert ScoreBallot(scores={name: 1}).scores == {name: 1}
 
 
 def test_ballot_constructor_return_types():
