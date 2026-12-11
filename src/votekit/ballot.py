@@ -19,8 +19,8 @@ def validate_weight(weight: object) -> None:
     checked without conversion to float, so large finite values do not overflow during validation.
 
     Args:
-        weight (object): Proposed ballot weight. Booleans are rejected even though bool is
-            a subclass of int.
+        weight (object): Proposed ballot weight. Booleans are rejected even though bool is a
+            subclass of int.
 
     Raises:
         TypeError: The weight is a bool or has an unsupported numeric type.
@@ -43,8 +43,8 @@ def _to_float_weight(weight: float | int) -> float:
     Retain a validated float or convert an integer without rounding or overflow.
 
     Args:
-        weight (float | int): Supported, finite, nonnegative float or integer already checked
-            by ``validate_weight``.
+        weight (float | int): Supported, finite, nonnegative float or integer already checked by
+            ``validate_weight``.
 
     Returns:
         float: Exactly represented weight as a Python float.
@@ -95,15 +95,16 @@ class Ballot:
             ScoreBallot. Defaults to True; False omits zero scores.
 
     Attributes:
-        ranking (tuple[frozenset[Candidate], ...] | None): Tuple of candidate ranking.
-            Entry i of the tuple is a frozenset of candidates ranked in position i.
-            Candidates can be strings, integers, or mix of both.
+        ranking (tuple[frozenset[Candidate], ...] | None): Tuple of candidate ranking. Entry i of
+            the tuple is a frozenset of candidates ranked in position i. Candidates can be
+            strings, integers, or mix of both.
         weight (float | Fraction): Weight assigned to a given ballot.
         voter_set (frozenset[str]): Set of voters who cast the ballot.
         scores (Mapping[Candidate, float | int] | None): Scores for individual candidates.
 
     Raises:
         TypeError: Only one of ranking or scores can be provided.
+        ProfileError: A candidate name is reserved for a ranking column, such as ``Ranking_1``.
         ValueError: Weight is negative, nonfinite, or cannot be represented exactly as float64
             without an explicit Fraction.
     """
@@ -228,8 +229,7 @@ class RankBallot(Ballot):
             RankingLike = Sequence[Candidate | Iterable[Candidate]] | None
             Canidates can be strings, integers, or mix of both.
         weight (int | float | Fraction): Weight of the ballot, defaults to 1.0.
-        voter_set (set[str] | frozenset[str]): Voter set of the ballot,
-            defaults to frozenset().
+        voter_set (set[str] | frozenset[str]): Voter set of the ballot, defaults to frozenset().
 
     Attributes:
         ranking (Ranking): Ranking of candidates.
@@ -240,6 +240,7 @@ class RankBallot(Ballot):
     Raises:
         TypeError: Ranking is a sequence of bare or iterable str/int candidates.
         ValueError: Candidate '~' found in ballot ranking.
+        ProfileError: A candidate name is reserved for a ranking column, such as ``Ranking_1``.
         ValueError: Weight is negative, nonfinite, or cannot be represented exactly as float64
             without an explicit Fraction.
         UserWarning: '1' and 1 candidates are treated as separate candidates.
@@ -343,7 +344,8 @@ class ScoreBallot(Ballot):
 
     Explicit zero scores are retained by default and are distinct from candidates who were not
     scored. Set ``include_zero_score=False`` to omit them. The flag controls construction only;
-    retained zeros are part of the ballot's scores.
+    retained zeros are part of the ballot's scores. Candidate names are stripped and validated
+    even when their zero scores are omitted.
 
     Args:
         scores (ScoresLike): Scores of candidates, defaults to None.
@@ -351,8 +353,7 @@ class ScoreBallot(Ballot):
             | Mapping[int, int | float] | None
             Candidates can be strings, integers, or mix of both.
         weight (int | float | Fraction): Weight of the ballot, defaults to 1.0.
-        voter_set (set[str] | frozenset[str]): Voter set of the ballot,
-            defaults to frozenset().
+        voter_set (set[str] | frozenset[str]): Voter set of the ballot, defaults to frozenset().
         include_zero_score (bool, optional): Whether to retain explicitly supplied zero scores.
             Defaults to True; False omits them from the score mapping.
 
@@ -363,6 +364,7 @@ class ScoreBallot(Ballot):
 
     Raises:
         ValueError: Candidate '~' found in ballot scores.
+        ProfileError: A candidate name is reserved for a ranking column, such as ``Ranking_1``.
         ValueError: Weight is negative, nonfinite, or cannot be represented exactly as float64
             without an explicit Fraction.
         TypeError: Scores must be a mapping of candidates to score values.
@@ -381,35 +383,56 @@ class ScoreBallot(Ballot):
     ):
         if ranking is not None:
             raise TypeError("Only one of ranking or scores can be provided.")
-        self._validate_scores_candidates(scores)
-        self.scores = self._convert_scores_to_float_strip_whitespace(
+        self.scores = self._validate_and_convert_scores(
             scores, include_zero_score=include_zero_score
         )
 
         super().__init__(weight=weight, voter_set=voter_set)
 
-    def _convert_scores_to_float_strip_whitespace(
-        self, scores: ScoresLike, *, include_zero_score: bool = True
+    def _validate_and_convert_scores(
+        self, scores: ScoresLike, *, include_zero_score: bool
     ) -> dict[Candidate, float] | None:
+        """
+        Validate all candidate names and convert retained scores to floats.
+
+        When stripping whitespace makes two names identical, the last retained score wins.
+        Omitting zeros before combining entries prevents a later zero from erasing an earlier
+        nonzero score.
+
+        Args:
+            scores (ScoresLike): Scores of candidates, defaults to None.
+            include_zero_score (bool): Whether to retain explicitly supplied zero scores.
+
+        Returns:
+            dict[Candidate, float] | None: Scores of candidates with whitespace stripped and
+                converted to floats, or None if no scores are supplied.
+        """
         if scores is None:
             return None
-        return {
-            c.strip() if isinstance(c, str) else c: float(s)
-            for c, s in scores.items()
-            if include_zero_score or s != 0
-        }
 
-    def _validate_scores_candidates(self, scores: ScoresLike):
-        if scores is not None:
-            if not isinstance(scores, Mapping):
-                raise TypeError(
-                    "Scores must be a mapping of candidates to score values. Received"
-                    f" {type(scores).__name__}."
-                )
-            if any(not isinstance(s, Real) for s in scores.values()):
+        if not isinstance(scores, Mapping):
+            raise TypeError(
+                "Scores must be a mapping of candidates to score values. Received"
+                f" {type(scores).__name__}."
+            )
+
+        scores_with_stripped_names: list[tuple[Candidate, float | int]] = []
+        for candidate, score in scores.items():
+            if not isinstance(score, Real):
                 raise TypeError("Score values must be numeric.")
 
-            _validate_candidate_names(list(scores.keys()), SourceWithAttribute(self, "scores"))
+            name = candidate.strip() if isinstance(candidate, str) else candidate
+            scores_with_stripped_names.append((name, score))
+
+        _validate_candidate_names(
+            [name for name, _ in scores_with_stripped_names], SourceWithAttribute(self, "scores")
+        )
+
+        return {
+            name: float(score)
+            for name, score in scores_with_stripped_names
+            if include_zero_score or score != 0
+        }
 
     def __eq__(self, other):
         if not isinstance(other, ScoreBallot):

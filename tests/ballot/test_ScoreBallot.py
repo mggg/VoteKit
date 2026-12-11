@@ -117,6 +117,11 @@ def test_ballot_strip_whitespace():
     assert b.scores == {"A": 2, "B": 2, "C": 1}
 
 
+def test_score_names_are_stripped_and_validated_before_zero_scores_are_omitted():
+    with pytest.raises(ValueError, match="reserved character"):
+        ScoreBallot(scores={" ~ ": 0}, include_zero_score=False)
+
+
 def test_ballot_tilde_errors():
     with pytest.raises(
         ValueError,

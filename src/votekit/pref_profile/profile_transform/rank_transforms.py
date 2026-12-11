@@ -47,8 +47,8 @@ class RelabelCandidates:
 
     Raises:
         TypeError: A key or value of ``mapping`` is not a string or a non-boolean integer.
-        ValueError: A key or value of ``mapping`` is not a valid candidate name, such as "~",
-            which marks unranked positions.
+        ValueError: A key or value of ``mapping`` is a negative integer, is "~", or contains ":".
+        ProfileError: A key or value of ``mapping`` is reserved for a ranking column.
         ValueError: A key of ``mapping`` is not one of the profile's candidates, when the
             transform is applied.
     """
@@ -127,6 +127,7 @@ class SwapCandidates:
         candidate_b (Candidate): Candidate to swap with candidate_a.
 
     Raises:
+        ProfileError: Either candidate name is reserved for a ranking column.
         ValueError: candidate_a or candidate_b is not one of the profile's candidates.
         ValueError: A ballot ranks candidate_a or candidate_b in more than one position, so the
             swap is ambiguous.

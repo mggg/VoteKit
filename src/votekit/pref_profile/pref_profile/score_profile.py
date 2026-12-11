@@ -25,10 +25,7 @@ from votekit.pref_profile.csv_utils import (
     _parse_profile_data_from_score_csv,
     _validate_score_csv_format,
 )
-from votekit.pref_profile.pref_profile._candidate_names import (
-    _normalize_candidate_name,
-    _normalize_unique_candidates,
-)
+from votekit.pref_profile.pref_profile._candidate_names import _normalize_unique_candidates
 from votekit.pref_profile.pref_profile.preference_profile import PreferenceProfile
 from votekit.pref_profile.profile_matrix import ScoreMatrix
 from votekit.pref_profile.profile_matrix.score_matrix import _concatenate_score_matrices
@@ -695,6 +692,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
             ValueError: The transform adds an invalid candidate name, such as "~", a name
                 containing ":", or a negative integer.
+            ProfileError: The result adds a name reserved for ranking columns.
             ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
             ValueError: The result has duplicate candidates.
             ValueError: Profile has non-integral weights when voters are sampled.
@@ -769,13 +767,9 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             )
         # validate candidates with non-positive score or on zero-weight ballots
         cands_to_check = (*transformed_matrix.candidates, *transformed_matrix.score_columns)
-        _validate_candidate_names(cands_to_check, "the candidates added by profile_transform")
-        for cand in cands_to_check:
-            if _normalize_candidate_name(cand) != cand:
-                raise ValueError(
-                    f"The candidate {cand!r} added by profile_transform has surrounding"
-                    " whitespace. Strip candidate names before adding them."
-                )
+        _validate_candidate_names(
+            cands_to_check, "the candidates added by profile_transform", require_stripped_names=True
+        )
 
         transformed_matrix._validate_score_columns()
 

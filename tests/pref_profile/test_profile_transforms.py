@@ -1316,14 +1316,14 @@ def test_partial_transform_promotes_integral_float_weights_to_fractions():
 def test_map_rejects_a_new_candidate_with_surrounding_whitespace():
     profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
 
-    with pytest.raises(ValueError, match="' Z ' added by row_transform_fn has surrounding"):
+    with pytest.raises(ValueError, match="' Z ' has surrounding whitespace.*row_transform_fn"):
         profile.map(lambda row, rng: [frozenset({" Z "})])
 
 
 def test_map_rejects_a_name_with_whitespace_around_an_existing_candidate():
     profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
 
-    with pytest.raises(ValueError, match="' A ' added by row_transform_fn has surrounding"):
+    with pytest.raises(ValueError, match="' A ' has surrounding whitespace.*row_transform_fn"):
         profile.map(lambda row, rng: [frozenset({" A "})])
 
 
@@ -1351,6 +1351,17 @@ def test_transform_rejects_an_invalid_new_candidate(new_cand):
     for profile in (ranked, scored):
         with pytest.raises(ValueError, match="candidates added by profile_transform"):
             profile.transform(AddsCandidate(new_cand))
+
+
+def test_map_rejects_reserved_ranking_column_names(rank_profile):
+    with pytest.raises(ProfileError, match="name reserved for ranking columns"):
+        rank_profile.map(lambda row, rng: [{"Ranking_0"}])
+
+
+def test_transform_rejects_reserved_ranking_column_names(rank_profile, score_profile):
+    for profile in (rank_profile, score_profile):
+        with pytest.raises(ProfileError, match="name reserved for ranking columns"):
+            profile.transform(AddsCandidate("Ranking_100"))
 
 
 def test_map_does_not_warn_again_about_existing_str_and_int_candidates():
@@ -1473,7 +1484,7 @@ def test_transform_rejects_a_new_candidate_with_surrounding_whitespace():
     scored = ScoreProfile(ballots=[ScoreBallot(scores={"A": 1})], candidates=["A"])
 
     for profile in (ranked, scored):
-        with pytest.raises(ValueError, match="' Q ' added by profile_transform has surrounding"):
+        with pytest.raises(ValueError, match="' Q ' has surrounding whitespace.*profile_transform"):
             profile.transform(AddsCandidate(" Q "))
 
 

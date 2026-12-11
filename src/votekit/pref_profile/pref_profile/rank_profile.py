@@ -646,6 +646,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
             ValueError: The function adds an invalid candidate name, such as "~", a name containing
                 ":", or a negative integer.
+            ProfileError: The result adds a name reserved for ranking columns.
             ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
             ValueError: Profile has non-integral weights when voters are sampled or
                 ``apply_by_ballot_type`` is False.
@@ -741,13 +742,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         existing_cands = set(self.candidates)
         new_cands = [cand for cand in result_matrix.candidates if cand not in existing_cands]
         if new_cands:
-            _validate_candidate_names(new_cands, "the candidates added by row_transform_fn")
-            for cand in new_cands:
-                if _normalize_candidate_name(cand) != cand:
-                    raise ValueError(
-                        f"The candidate {cand!r} added by row_transform_fn has surrounding"
-                        " whitespace. Strip candidate names before adding them."
-                    )
+            _validate_candidate_names(
+                new_cands, "the candidates added by row_transform_fn", require_stripped_names=True
+            )
 
         if group_ballots:
             result_matrix = result_matrix.group_ballots()
@@ -804,6 +801,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
             ValueError: The transform adds an invalid candidate name, such as "~", a name
                 containing ":", or a negative integer.
+            ProfileError: The result adds a name reserved for ranking columns.
             ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
             ValueError: The result has duplicate candidates.
             ValueError: Profile has non-integral weights when voters are sampled.
@@ -885,13 +883,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         # validate candidates on zero-weight ballots and candidates added by profile_transform.
         table_cands = [cand for cand_set in transformed_matrix.cand_sets[2:] for cand in cand_set]
         cands_to_check = (*transformed_matrix.candidates, *table_cands)
-        _validate_candidate_names(cands_to_check, "the candidates added by profile_transform")
-        for cand in cands_to_check:
-            if _normalize_candidate_name(cand) != cand:
-                raise ValueError(
-                    f"The candidate {cand!r} added by profile_transform has surrounding"
-                    " whitespace. Strip candidate names before adding them."
-                )
+        _validate_candidate_names(
+            cands_to_check, "the candidates added by profile_transform", require_stripped_names=True
+        )
 
         transformed_matrix._validate_candidate_sets(transformed_matrix.cand_sets)
 

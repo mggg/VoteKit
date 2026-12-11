@@ -1110,6 +1110,13 @@ def test_sort_nan_cand_at_end_of_list():
     assert sort_candidates_pseudo_lexicographically(cands) == [1, "1", "NaN", "nan", "nan "]
 
 
+def test_surrounding_whitespace_is_allowed_unless_stripped_names_are_required():
+    _validate_candidate_names([" A "], "candidates")
+
+    with pytest.raises(ValueError, match="surrounding whitespace"):
+        _validate_candidate_names([" A "], "candidates", require_stripped_names=True)
+
+
 def test_validate_candidate_names_errors_on_tilde_candidate():
     invalid_candidates_list = ["~", "A"]
     with pytest.raises(ValueError, match="Candidate '~' found in"):
