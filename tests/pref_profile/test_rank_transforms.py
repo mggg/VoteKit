@@ -383,6 +383,70 @@ def test_adjacent_swap_gives_each_voter_their_ballot_or_one_adjacent_swap():
         )
 
 
+@pytest.mark.parametrize("normalize_by_ballot_length", [False, True])
+def test_adjacent_swap_with_max_rank_only_swaps_positions_up_to_max_rank(
+    normalize_by_ballot_length,
+):
+    profile = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}, {"B"}, {"C"}, {"D"}, {"E"}], weight=1200)]
+    )
+    swap = SwapAdjacentRankPositions(
+        normalize_by_ballot_length=normalize_by_ballot_length, max_rank=3
+    )
+
+    transformed = profile.transform(swap, rng=0)
+
+    weights = {ballot.ranking: ballot.weight for ballot in transformed.ballots}
+    assert set(weights) == {
+        (frozenset({"A"}), frozenset({"B"}), frozenset({"C"}), frozenset({"D"}), frozenset({"E"})),
+        (frozenset({"B"}), frozenset({"A"}), frozenset({"C"}), frozenset({"D"}), frozenset({"E"})),
+        (frozenset({"A"}), frozenset({"C"}), frozenset({"B"}), frozenset({"D"}), frozenset({"E"})),
+    }
+    for ranked in weights:
+        assert weights[ranked] / 1200 == pytest.approx(1 / 3, abs=0.05)
+
+
+def test_adjacent_swap_normalized_by_ballot_length_uses_a_ballot_shorter_than_max_rank():
+    profile = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=1200)],
+        candidates=["A", "B", "C", "D"],
+        max_ranking_length=4,
+    )
+    swap = SwapAdjacentRankPositions(normalize_by_ballot_length=True, max_rank=3)
+
+    transformed = profile.transform(swap, rng=0)
+
+    weights = {ballot.ranking: ballot.weight for ballot in transformed.ballots}
+    for ranked in [(frozenset({"A"}), frozenset({"B"})), (frozenset({"B"}), frozenset({"A"}))]:
+        assert weights[ranked] / 1200 == pytest.approx(1 / 2, abs=0.05)
+
+
+@pytest.mark.parametrize("max_rank", [4, 10])
+def test_adjacent_swap_with_max_rank_at_least_the_ranking_length_matches_no_max_rank(max_rank):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}, {"C"}, {"D"}], weight=300)])
+
+    capped = profile.transform(SwapAdjacentRankPositions(max_rank=max_rank), rng=0)
+    uncapped = profile.transform(SwapAdjacentRankPositions(), rng=0)
+
+    assert set(capped.ballots) == set(uncapped.ballots)
+
+
+def test_adjacent_swap_with_max_rank_one_leaves_every_ballot_unchanged():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}, {"C"}, {"D"}], weight=300)])
+
+    transformed = profile.transform(SwapAdjacentRankPositions(max_rank=1), rng=0)
+
+    assert set(transformed.ballots) == set(profile.ballots)
+
+
+@pytest.mark.parametrize("max_rank", [0, -1, True, 2.5])
+def test_adjacent_swap_rejects_a_max_rank_that_is_not_a_positive_integer(max_rank):
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"B"}])])
+
+    with pytest.raises(ValueError, match="max_rank must be a positive integer"):
+        profile.transform(SwapAdjacentRankPositions(max_rank=max_rank))
+
+
 def test_relabel_candidates_onto_an_existing_candidate_merges_the_rows_when_grouped():
     profile = RankProfile(
         ballots=[

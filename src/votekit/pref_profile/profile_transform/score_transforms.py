@@ -125,3 +125,46 @@ class JitterScores:
         jittered_matrix = shallow_copy(voter_matrix)
         object.__setattr__(jittered_matrix, "scores", scores)
         return jittered_matrix
+
+
+@dataclass(frozen=True)
+class ShuffleScores:
+    """
+    ProfileTransform class to randomly shuffle each voter's scores among the declared candidates.
+
+    Each voter's scores for the declared candidates, including 0 and unscored (NaN), are permuted
+    at random, so a candidate can only receive a score already on that ballot. Undeclared score
+    columns are never shuffled.
+
+    Use with ``transform``, whose ``per_voter_probability`` selects the voters to shuffle. Each
+    voter is shuffled independently, so rows are split into one row per unit of weight. A
+    zero-weight ballot has no voters, so it is kept unchanged. The permutations are drawn from
+    the generator ``transform`` passes in, so its ``rng`` reproduces them.
+
+    Raises:
+        ValueError: The matrix has non-integral weights, so its voters cannot be counted.
+        ValueError: A row's non-empty voter set does not have one voter per unit of weight.
+    """
+
+    def transform_matrix(self, matrix: ScoreMatrix, rng: np.random.Generator) -> ScoreMatrix:
+        if len(matrix) == 0:
+            return matrix
+
+        _validate_one_voter_per_unit_weight(matrix)
+        voter_matrix = matrix._split_into_unit_weight_rows()
+
+        # only permute voters with positive weight and candidates that are declared
+        voters = np.flatnonzero(voter_matrix.voter_weight_data.weights > 0)
+        voter_scores = voter_matrix.scores.copy()
+        declared_columns = np.array([col for _, col in matrix._declared_score_columns])
+        if len(declared_columns) == 0:
+            return matrix
+
+        voter_cand_cells = np.ix_(voters, declared_columns)
+        voter_scores[voter_cand_cells] = rng.permuted(voter_scores[voter_cand_cells], axis=1)
+
+        voter_scores.setflags(write=False)
+
+        permuted_matrix = shallow_copy(voter_matrix)
+        object.__setattr__(permuted_matrix, "scores", voter_scores)
+        return permuted_matrix

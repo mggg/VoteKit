@@ -5,6 +5,7 @@ import pytest
 from votekit.ballot import ScoreBallot
 from votekit.pref_profile import ScoreProfile
 from votekit.pref_profile.profile_transform import JitterScores
+from votekit.pref_profile.profile_transform.score_transforms import ShuffleScores
 
 
 def test_jitter_without_a_type_moves_exactly_one_score_by_the_max_step():
@@ -200,3 +201,119 @@ def test_jitter_keeps_a_zero_weight_row_unchanged():
         zero_weight_rows = np.flatnonzero(weights == 0)
         assert len(zero_weight_rows) == 1
         assert jittered.scores[zero_weight_rows[0]].tolist() == [1.0, 1.0]
+
+
+def test_shuffle_moves_single_score_of_one_to_each_candidate_with_equal_probability():
+    profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1, "B": 0, "C": 0}, weight=1200)],
+        candidates=["A", "B", "C"],
+    )
+
+    shuffled = profile.transform(ShuffleScores(), rng=0).to_df()
+
+    assert shuffled["Weight"].sum() == 1200
+    for cand in "ABC":
+        pick_share = shuffled.loc[shuffled[cand] == 1, "Weight"].sum() / 1200
+        assert pick_share == pytest.approx(1 / 3, abs=0.05)
+
+
+def test_shuffle_keeps_each_voter_scores_and_draws_every_order():
+    profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 3, "B": 1, "C": 0}, weight=1200)],
+        candidates=["A", "B", "C"],
+    )
+
+    shuffled = profile.transform(ShuffleScores(), rng=0).to_df()
+
+    orders = shuffled[["A", "B", "C"]].to_numpy()
+    assert all(sorted(order) == [0.0, 1.0, 3.0] for order in orders.tolist())
+    assert len(orders) == 6
+    for weight in shuffled["Weight"]:
+        assert weight / 1200 == pytest.approx(1 / 6, abs=0.04)
+
+
+def test_shuffle_moves_unscored_candidates_scores_if_declared():
+    profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 2}, weight=600)], candidates=["A", "B"]
+    )
+
+    shuffled = profile.transform(ShuffleScores(), rng=0).to_df()
+
+    b_scored = shuffled.loc[shuffled["B"] == 2, "Weight"].sum()
+    assert b_scored / 600 == pytest.approx(1 / 2, abs=0.06)
+    assert (shuffled["A"].isna() == (shuffled["B"] == 2)).all()
+
+
+def test_shuffle_never_changes_an_undeclared_column():
+    df = pd.DataFrame(
+        {"A": [1.0], "B": [0.0], "Z": [0.0], "Voter Set": [frozenset()], "Weight": [300.0]}
+    )
+    df.index.name = "Ballot Index"
+    profile = ScoreProfile(df=df, candidates=["A", "B"])
+
+    shuffled = profile.transform(ShuffleScores(), rng=0)
+
+    assert (shuffled.to_df()["Z"] == 0).all()
+    assert shuffled.candidates == ("A", "B")
+
+
+def test_shuffle_makes_a_declared_candidate_with_only_zero_scores_cast():
+    profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1, "B": 0}, weight=300)], candidates=["A", "B"]
+    )
+
+    shuffled = profile.transform(ShuffleScores(), rng=0)
+
+    assert set(profile.candidates_cast) == {"A"}
+    assert set(shuffled.candidates_cast) == {"A", "B"}
+    assert shuffled.candidates == ("A", "B")
+
+
+def test_shuffle_with_one_declared_candidate_leaves_every_ballot_unchanged():
+    profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 2}, weight=50)], candidates=["A"])
+
+    shuffled = profile.transform(ShuffleScores(), rng=0)
+
+    assert set(shuffled.ballots) == set(profile.ballots)
+
+
+def test_shuffle_is_reproducible_and_a_shared_generator_continues_its_stream():
+    profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 2, "B": 1}, weight=50)], candidates=["A", "B"]
+    )
+
+    first = set(profile.transform(ShuffleScores(), rng=1).ballots)
+    again = set(profile.transform(ShuffleScores(), rng=1).ballots)
+    assert first == again
+
+    generator = np.random.default_rng(1)
+    first_draw = set(profile.transform(ShuffleScores(), rng=generator).ballots)
+    next_draw = set(profile.transform(ShuffleScores(), rng=generator).ballots)
+    assert first_draw == first
+    assert next_draw != first_draw
+
+
+def test_shuffle_keeps_a_zero_weight_row_unchanged():
+    profile = ScoreProfile(
+        ballots=[
+            ScoreBallot(scores={"A": 2, "B": 1}, weight=3),
+            ScoreBallot(scores={"A": 1, "B": 0}, weight=0),
+        ],
+        candidates=["A", "B"],
+    )
+
+    for seed in range(20):
+        shuffled = ShuffleScores().transform_matrix(profile._matrix, np.random.default_rng(seed))
+        weights = shuffled.voter_weight_data.weights
+
+        assert weights.sum() == 3
+        assert shuffled.scores[weights == 0].tolist() == [[1.0, 0.0]]
+
+
+def test_shuffle_rejects_non_integral_weights():
+    profile = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 2, "B": 1}, weight=1.5)], candidates=["A", "B"]
+    )
+
+    with pytest.raises(ValueError, match="non-integral weights"):
+        profile.transform(ShuffleScores())

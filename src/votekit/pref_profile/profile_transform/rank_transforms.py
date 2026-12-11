@@ -175,44 +175,62 @@ class SwapAdjacentRankPositions:
     ProfileTransform class to swap one random pair of adjacent ranking positions for each voter.
 
     For each voter, a position is drawn uniformly from the gaps between the profile's ranking
-    positions. The candidate sets adjacent to that gap are swapped. If the neighbor falls off either
+    positions or no swap. The candidate sets adjacent to that gap are swapped. If the gap is at the
     end of the ranking positions, or either position is unranked padding, the ballot is unchanged.
     An empty ranking position is swapped like any other position.
 
     Use with ``transform``, whose ``per_voter_probability`` selects the voters to swap. The swaps
     are drawn from the generator ``transform`` passes in, so its ``rng`` reproduces them.
 
-    Args:
-        normalize_by_ballot_length (bool): Swap probabilities are normalized by either the number of
-            ranking positions in the matrix or by the ballot length, i.e. number of rank positions
-            before the end of ranking. By default, the probabilities are normalized by the number of
-            ranking positions.
+    Attributes:
+        normalize_by_ballot_length (bool, optional): Swap probabilities are normalized by either the
+            number of ranking positions in the matrix or by the ballot length, i.e. number of rank
+            positions before the end of ranking. Either length is capped at ``max_rank`` if given.
+            Defaults to False, where the probabilities are normalized by the number of ranking
+            positions.
+        max_rank (int | None, optional): Number of top ranking positions a swap can touch. With
+            ``max_rank=3``, positions 1, 2, and 3 can be swapped with each other, but position 3
+            cannot be swapped with position 4. Defaults to None, which allows every position.
 
     Raises:
+        ValueError: ``max_rank`` is not a positive integer.
         ValueError: The matrix has non-integral weights, so its voters cannot be counted.
         ValueError: A row's non-empty voter set does not have one voter per unit of weight.
     """
 
     normalize_by_ballot_length: bool = False
+    max_rank: int | None = None
 
     def transform_matrix(self, matrix: RankMatrix, rng: np.random.Generator) -> RankMatrix:
         _validate_one_voter_per_unit_weight(matrix)
 
+        if self.max_rank is not None and (
+            isinstance(self.max_rank, bool)
+            or not isinstance(self.max_rank, int)
+            or self.max_rank <= 0
+        ):
+            raise ValueError(f"max_rank must be a positive integer, received {self.max_rank}.")
+
         if len(matrix) == 0 or matrix.num_ranking_positions < 2:
             return matrix
 
-        rank_positions = matrix.rankings != END_OF_RANKING_ID
+        num_positions = matrix.num_ranking_positions
+        if self.max_rank is not None:
+            num_positions = min(num_positions, self.max_rank)
+
+        rank_positions = matrix.rankings[:, :num_positions] != END_OF_RANKING_ID
         rank_swap_gaps = rank_positions[:, 1:]
         no_op_gap = np.ones(len(matrix))
+
         if self.normalize_by_ballot_length:
             swap_options = np.column_stack((rank_swap_gaps, no_op_gap))
 
-            swap_probabilities = swap_options / np.maximum(matrix.ballot_lengths()[:, None], 1)
+            swap_probabilities = swap_options / np.maximum(rank_positions.sum(axis=1)[:, None], 1)
         else:
             no_op_gaps = np.column_stack((~rank_swap_gaps, no_op_gap))
             no_op_sum = no_op_gaps.sum(axis=1)
             swap_options = np.column_stack((rank_swap_gaps, no_op_sum))
-            swap_probabilities = swap_options / matrix.num_ranking_positions
+            swap_probabilities = swap_options / num_positions
 
         weights = _int_weights(matrix.voter_weight_data)
         gap_swaps = rng.multinomial(weights, swap_probabilities)
