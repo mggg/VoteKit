@@ -478,10 +478,9 @@ def _concatenate_score_matrices(
 
     Args:
         matrices (Sequence[ScoreMatrix]): Nonempty sequence of matrices in source row order.
-        candidates (tuple[Candidate, ...]): Candidate universe of the output matrix. Every score
-            column of ``matrices`` must be one of them.
+        candidates (tuple[Candidate, ...]): Candidate universe of the output matrix.
         score_column_order (tuple[Candidate, ...]): Output score column order. Must contain exactly
-            the candidates in ``candidates``.
+            the candidates in ``candidates`` and every score column of ``matrices``.
 
     Returns:
         ScoreMatrix: Owned combined arrays with reset labels.
