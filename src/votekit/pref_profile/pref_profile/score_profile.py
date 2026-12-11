@@ -81,12 +81,10 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
     """
     Store scored ballots with nonnegative scores and matrix-owned storage.
 
-    Unscored candidates receive a score of zero; explicit zeros remain scored entries. Both
-    denote a candidate that received zero points so they are not distinguished. Every candidate
-    has a score column, so a ballot read from the profile has a score for every candidate,
-    including zeros. Candidates contains every candidate on a ballot regardless of weight or
-    score, but candidates_cast contains only candidates with positive scores on positive-weight
-    ballots.
+    Unscored candidates receives a score of zero, the same as candidates given a score of zero.
+    So that a ballot read from the profile has a score for every candidate. Candidates contains
+    every candidate on a ballot regardless of weight or score, but candidates_cast contains only
+    candidates with positive scores on positive-weight ballots.
 
     Construction raises ValueError for negative scores, including scores on zero-weight ballots;
     election-specific limits are validated separately.
@@ -910,7 +908,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 positive score or 0.
         """
         if score_ballot.scores is not None:
-            return [score_ballot.scores.get(c, "") for c in self.candidates]
+            return [score_ballot.scores[c] for c in self.candidates]
 
         return [""] * len(self.candidates)
 

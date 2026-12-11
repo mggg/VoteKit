@@ -872,8 +872,8 @@ def score_profile_from_ballot_scores(
     """
     Score the candidates based on the ``scores`` parameter of the ballots.
 
-    A candidate the ballot does not score is treated as scored 0. A ballot with no scores
-    contributes nothing to the totals.
+    Every ballot read from the profile has a score for every candidate, including zeros. A ballot
+    with all zero scores contributes nothing to the totals.
 
     Each score is multiplied by its ballot weight and converted to float before math.fsum
     accumulates the contributions for each candidate. No decimal rounding is applied.

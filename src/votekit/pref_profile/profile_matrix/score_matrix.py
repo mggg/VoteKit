@@ -48,7 +48,8 @@ class ScoreMatrix:
     scores: NDArray
     score_columns: tuple[Candidate, ...]
     candidates: tuple[Candidate, ...]
-    _declared_score_columns: tuple[tuple[Candidate, int], ...] = field(init=False, repr=False)
+    # each candidate's score column index, in candidate order
+    _candidate_columns: dict[Candidate, int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """
@@ -70,13 +71,12 @@ class ScoreMatrix:
         object.__setattr__(self, "score_columns", tuple(self.score_columns))
         object.__setattr__(self, "candidates", tuple(self.candidates))
 
-        column_positions = {
-            candidate: column for column, candidate in enumerate(self.score_columns)
-        }
-        declared_columns = tuple(
-            (candidate, column_positions[candidate]) for candidate in self.candidates
+        column_idxs = {candidate: idx for idx, candidate in enumerate(self.score_columns)}
+        object.__setattr__(
+            self,
+            "_candidate_columns",
+            {candidate: column_idxs[candidate] for candidate in self.candidates},
         )
-        object.__setattr__(self, "_declared_score_columns", declared_columns)
 
     def _validate_score_array(self) -> None:
         """
@@ -226,7 +226,7 @@ class ScoreMatrix:
 
     def get_scores(self, row: int) -> dict[Candidate, float]:
         """
-        Decode one ballot's scores in declared candidate order.
+        Decode one ballot's scores in candidate order.
 
         Args:
             row (int): Positional row index, with negative indices counted from the end.
@@ -240,35 +240,36 @@ class ScoreMatrix:
         """
         scores = self.scores[row]
         return {
-            candidate: float(scores[column]) for candidate, column in self._declared_score_columns
+            candidate: float(scores[column])
+            for candidate, column in self._candidate_columns.items()
         }
 
     def score_bounds_by_ballot(self) -> tuple[NDArray, NDArray]:
         """
-        Find each ballot's minimum and maximum scores among declared candidates.
+        Find each ballot's minimum and maximum scores among candidates.
 
         Returns:
             tuple[NDArray, NDArray]: Independent minimum and maximum arrays in source row order,
                 preserving the score dtype. Both bounds are zero for a row with all zero scores or
                 with no score columns. Zero scores and scores on zero-weight rows are included.
         """
-        columns = [column for _, column in self._declared_score_columns]
-        scores = self.scores[:, columns]
-        if not columns:
-            return np.zeros(len(self), dtype=scores.dtype), np.zeros(len(self), dtype=scores.dtype)
+        if len(self.score_columns) == 0:
+            return (
+                np.zeros(len(self), dtype=self.scores.dtype),
+                np.zeros(len(self), dtype=self.scores.dtype),
+            )
 
-        return scores.min(axis=1), scores.max(axis=1)
+        return self.scores.min(axis=1), self.scores.max(axis=1)
 
     def sum_scores_by_ballot(self) -> NDArray[np.float64]:
         """
-        Sum each ballot's declared scores without applying ballot weights.
+        Sum each ballot's scores without applying ballot weights.
 
         Returns:
             NDArray[np.float64]: Independent totals in source row order, computed with NumPy's
-                float64 reduction over declared candidate columns.
+                float64 reduction over every score column.
         """
-        columns = [column for _, column in self._declared_score_columns]
-        return np.array(np.sum(self.scores[:, columns], axis=1, dtype=np.float64), dtype=np.float64)
+        return np.array(np.sum(self.scores, axis=1, dtype=np.float64), dtype=np.float64)
 
     def get_candidates_cast(self) -> frozenset[Candidate]:
         """
@@ -477,9 +478,10 @@ def _concatenate_score_matrices(
 
     Args:
         matrices (Sequence[ScoreMatrix]): Nonempty sequence of matrices in source row order.
-        candidates (tuple[Candidate, ...]): Candidate universe of the output matrix.
-        score_column_order (tuple[Candidate, ...]): Output score column order. Must include every
-            score column of ``matrices``, and every entry must be in ``candidates``.
+        candidates (tuple[Candidate, ...]): Candidate universe of the output matrix. Every score
+            column of ``matrices`` must be one of them.
+        score_column_order (tuple[Candidate, ...]): Output score column order. Must contain exactly
+            the candidates in ``candidates``.
 
     Returns:
         ScoreMatrix: Owned combined arrays with reset labels.

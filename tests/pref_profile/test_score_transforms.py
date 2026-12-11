@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from votekit.ballot import ScoreBallot
@@ -218,7 +219,7 @@ def test_shuffle_keeps_each_voter_scores_and_draws_every_order():
         assert weight / 1200 == pytest.approx(1 / 6, abs=0.04)
 
 
-def test_shuffle_moves_unscored_candidates_scores_if_declared():
+def test_shuffle_moves_scores_to_unscored_candidates():
     profile = ScoreProfile(
         ballots=[ScoreBallot(scores={"A": 2}, weight=600)], candidates=["A", "B"]
     )
@@ -230,7 +231,7 @@ def test_shuffle_moves_unscored_candidates_scores_if_declared():
     assert ((shuffled["A"] == 0) == (shuffled["B"] == 2)).all()
 
 
-def test_shuffle_makes_a_declared_candidate_with_only_zero_scores_cast():
+def test_shuffle_makes_a_candidate_with_only_zero_scores_cast():
     profile = ScoreProfile(
         ballots=[ScoreBallot(scores={"A": 1, "B": 0}, weight=300)], candidates=["A", "B"]
     )
@@ -242,7 +243,7 @@ def test_shuffle_makes_a_declared_candidate_with_only_zero_scores_cast():
     assert shuffled.candidates == ("A", "B")
 
 
-def test_shuffle_with_one_declared_candidate_leaves_every_ballot_unchanged():
+def test_shuffle_with_one_candidate_leaves_every_ballot_unchanged():
     profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 2}, weight=50)], candidates=["A"])
 
     shuffled = profile.transform(ShuffleScores(), rng=0)
@@ -281,6 +282,30 @@ def test_shuffle_keeps_a_zero_weight_row_unchanged():
 
         assert weights.sum() == 3
         assert shuffled.scores[weights == 0].tolist() == [[1.0, 0.0]]
+
+
+def test_shuffle_permutes_in_score_column_order_not_candidate_order():
+    df = pd.DataFrame(
+        {
+            "C": [3.0, 0.0, 4.0, 1.0],
+            "A": [1.0, 2.0, 0.0, 5.0],
+            "B": [0.0, 5.0, 2.0, 3.0],
+            "Weight": [1.0] * 4,
+            "Voter Set": [frozenset()] * 4,
+        }
+    )
+    df.index.name = "Ballot Index"
+    column_order = ScoreProfile(df=df, candidates=["C", "A", "B"])._matrix
+    other_candidate_order = ScoreProfile(df=df, candidates=["A", "B", "C"])._matrix
+    assert column_order.score_columns == other_candidate_order.score_columns == ("C", "A", "B")
+
+    for seed in range(5):
+        shuffled = ShuffleScores().transform_matrix(column_order, np.random.default_rng(seed))
+        other_shuffled = ShuffleScores().transform_matrix(
+            other_candidate_order, np.random.default_rng(seed)
+        )
+        assert other_shuffled.score_columns == ("C", "A", "B")
+        np.testing.assert_array_equal(other_shuffled.scores, shuffled.scores)
 
 
 def test_shuffle_rejects_non_integral_weights():

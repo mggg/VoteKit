@@ -53,7 +53,7 @@ Accumulation and rounding follow these operation-specific rules:
 | ------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | Total float weight and float mentions | Scalar Neumaier summation in the existing contribution order                                   |
 | Grouped float weights                 | Scalar Neumaier summation per group, with contributions in source-row order                    |
-| Score totals per ballot               | Float64 `np.sum` over declared columns; all-zero rows total zero                               |
+| Score totals per ballot               | Float64 `np.sum` over score columns; all-zero rows total zero                                  |
 | General positional scoring            | NumPy float64 rounding of each weighted allocation to ten places, then `math.fsum` per candidate |
 | Score-profile tallying                | `math.fsum` of float-converted weighted ballot scores per candidate, without decimal rounding |
 | No-ties positional scoring            | Weighted `np.bincount` over row-major contributions, then NumPy float64 rounding to ten places |

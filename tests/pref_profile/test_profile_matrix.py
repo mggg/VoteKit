@@ -1314,8 +1314,8 @@ def test_bin_mask_remaining_weight_may_be_non_integral():
 def test_bin_mask_splits_score_rows(score_matrix):
     selected, unselected = score_matrix._apply_bin_mask(np.array([1, 0]))
 
-    assert np.array_equal(selected.scores, score_matrix.scores[[0]], equal_nan=True)
-    assert np.array_equal(unselected.scores, score_matrix.scores[[1]], equal_nan=True)
+    assert np.array_equal(selected.scores, score_matrix.scores[[0]])
+    assert np.array_equal(unselected.scores, score_matrix.scores[[1]])
 
 
 def test_bin_mask_above_the_weight_masks_out_the_whole_row(rank_matrix):

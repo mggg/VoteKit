@@ -33,14 +33,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   zero-support candidates. Each ballot samples its positive-support ranking first, then appends an
   independent uniform permutation of the zero-support candidates before grouping. Each bloc must
   still have positive total support.
-  - A ballot read from a `ScoreProfile` now has a score for every candidate, with 0 for a candidate the voter did not score. VoteKit 3.5.0 omitted zero and unscored candidates, so a ballot with scores `{"A": 1}` in a profile with candidates A, B, and C now reads back as
-  `{"A": 1, "B": 0, "C": 0}`. A profile treats an unscored candidate as scored 0.
+- A ballot read from a `ScoreProfile` now has a score for every candidate, with 0 for a candidate
+  the voter did not score. So, a ballot with
+  scores `{"A": 1}` in a profile with candidates A, B, and C now reads back as
+  `{"A": 1, "B": 0, "C": 0}`. VoteKit 3.5.0 omitted zero and unscored candidates.
 - A score dataframe passed to `ScoreProfile` can no longer have a score column that is not in
   `candidates`. VoteKit 3.5.0 kept such a column when it had no positive score on a
   positive-weight ballot; it now raises a `ValueError`. Every candidate must still have a score
   column, as before.
 - `include_zero_score` is deprecated on `Ballot`, `ScoreBallot`, `PreferenceProfile`, and
-  `RankProfile` no longer does anything and emits a `DeprecationWarning` when passed. It will be removed in VoteKit 3.7.0.
+  `RankProfile`. It no longer does anything, emits a `DeprecationWarning` when passed, and will be
+  removed in VoteKit 3.7.0.
 
 ## Fixed
 
