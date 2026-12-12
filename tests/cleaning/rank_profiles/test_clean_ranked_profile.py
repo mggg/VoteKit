@@ -151,19 +151,18 @@ def test_clean_profile_inserts_unranked_declared_candidate(
     assert adj_profile.candidates_cast == ("B",)
 
 
+@pytest.mark.parametrize("weight", [0, 1])
 @pytest.mark.parametrize("retain_original_candidate_list", [True, False])
-def test_clean_profile_insert_undeclared_candidate_on_positive_weight_ballot_errors(
-    retain_original_candidate_list,
+def test_clean_profile_inserting_an_undeclared_candidate_errors(
+    retain_original_candidate_list, weight
 ):
     profile = RankProfile(
-        ballots=[RankBallot(ranking=[{"A"}], weight=1)],
+        ballots=[RankBallot(ranking=[{"A"}], weight=weight)],
         candidates=("A", "B"),
     )
 
     with pytest.raises(
-        ValueError,
-        match="Rankings on positive-weight ballots contain candidates outside the declared"
-        " candidates.",
+        ValueError, match="Rankings contain candidates outside the declared candidates"
     ):
         clean_rank_profile(
             profile,
@@ -197,15 +196,16 @@ def test_clean_profile_boolean_candidate_errors():
 
 
 def test_clean_profile_stripped_name_collision_warns():
-    # "1" stays undeclared so the collision warning comes from cleaning, not profile construction.
-    # Undeclared candidates are only allowed on zero-weight ballots.
-    profile = RankProfile(
-        ballots=[
-            RankBallot(ranking=[{"A"}, {1}], weight=1),
-            RankBallot(ranking=[{"B"}], weight=0),
-        ],
-        candidates=("A", 1, "B"),
-    )
+    # cleaning warns about the str and int candidates its cleaned rankings use, even when
+    # construction already warned about the declared candidates
+    with pytest.warns(UserWarning, match="will be treated as separate candidates"):
+        profile = RankProfile(
+            ballots=[
+                RankBallot(ranking=[{"A"}, {1}], weight=1),
+                RankBallot(ranking=[{"B"}], weight=0),
+            ],
+            candidates=("A", 1, "1", "B"),
+        )
 
     with pytest.warns(UserWarning, match="will be treated as separate candidates"):
         adj_profile = clean_rank_profile(

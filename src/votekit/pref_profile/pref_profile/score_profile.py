@@ -81,8 +81,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
     """
     Store scored ballots with nonnegative scores and matrix-owned storage.
 
-    NaN denotes an unscored candidate; explicit zeros remain scored entries. Inferred candidates
-    include candidates scored zero on positive-weight ballots, but candidates_cast contains only
+    NaN denotes an unscored candidate; explicit zeros remain scored entries. Candidates contains
+    every candidate on a ballot regardless of weight or score, but candidates_cast contains only
     candidates with positive scores on positive-weight ballots.
 
     Construction raises ValueError for negative scores, including scores on zero-weight ballots;
@@ -91,15 +91,13 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
     This specializes PreferenceProfile with ScoreMatrix and ScoreBallot. Even an empty profile
     has a score matrix. Its max_ranking_length attribute is always None.
 
-    Zero-weight ballots may name candidates outside the declared candidate universe. Their data
-    remain stored in the matrix, but they do not contribute to candidates_cast. Candidate names
-    and ballot structure are still validated regardless of weight.
+    Candidate names and ballot structure are validated regardless of weight.
 
     Args:
         ballots (Sequence[Ballot], optional): Scored ballots. Other ballot types are rejected.
             Defaults to empty tuple.
         candidates (Sequence[Candidate], optional): Declared candidates. Defaults to empty tuple,
-            which infers candidates from positive-weight ballots. Required for a nonempty dataframe.
+            which infers candidates from all ballots. Required for a nonempty dataframe.
         max_ranking_length (int | None, optional): Unused compatibility argument. Defaults to None.
         df (pd.DataFrame, optional): Score ballot dataframe, supplied instead of ballots.
             Defaults to an empty dataframe.
@@ -131,16 +129,16 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         )
 
         if df.equals(pd.DataFrame()):
-            score_df, self.candidates_cast = self._init_from_score_ballots(
+            score_df, self.candidates_cast, scored_cands = self._init_from_score_ballots(
                 cast(Sequence[ScoreBallot], ballots)
             )
 
         else:
-            score_df, self.candidates_cast = self._init_from_score_df(df)
+            score_df, self.candidates_cast, scored_cands = self._init_from_score_df(df)
 
         if self.candidates == tuple():
             self.candidates = _normalize_unique_candidates(
-                self.candidates_cast, f"{type(self).__name__}.candidates"
+                scored_cands, f"{type(self).__name__}.candidates"
             )
 
         self._validate_candidates()
@@ -183,7 +181,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             return
 
         for c, score in ballot.scores.items():
-            if ballot.weight > 0 and self.candidates and c not in self.candidates:
+            if self.candidates and c not in self.candidates:
                 raise ProfileError(
                     f"Candidate {c} found in ballot {ballot} but not in "
                     f"candidate list {self.candidates}."
@@ -303,17 +301,17 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
     def _init_from_score_ballots(
         self, ballots: Sequence[ScoreBallot]
-    ) -> tuple[pd.DataFrame, tuple[Candidate, ...]]:
+    ) -> tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]:
         """
-        Build candidate-labelled score rows and collect candidates on positive-weight ballots.
+        Build candidate-labelled score rows and collect candidates from ballots.
 
         Args:
             ballots (Sequence[ScoreBallot]): Ballots in the order their rows should appear.
 
         Returns:
-            tuple[pd.DataFrame, tuple[Candidate, ...]]: Score dataframe and candidates cast.
-                Declared candidate order is retained; otherwise columns use pseudo-lexicographic
-                order.
+            tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]: Score dataframe,
+                candidates cast, and candidates on any ballot. Declared candidate order is retained;
+                otherwise columns use pseudo-lexicographic order.
 
         Raises:
             ProfileError: A ballot scores a candidate outside an explicitly supplied candidate list.
@@ -342,7 +340,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             candidates_cast=candidates_cast,
             seen_candidates=seen_candidates,
         )
-        return df, tuple(candidates_cast)
+        return df, tuple(candidates_cast), tuple(seen_candidates)
 
     def __validate_init_score_df_params(self, df: pd.DataFrame) -> None:
         """
@@ -408,17 +406,22 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         return tuple(candidates_cast_list)
 
-    def _init_from_score_df(self, df: pd.DataFrame) -> tuple[pd.DataFrame, tuple[Candidate, ...]]:
+    def _init_from_score_df(
+        self, df: pd.DataFrame
+    ) -> tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]:
         """
-        Normalize a score dataframe and find candidates with positive scores and ballot weights.
+        Normalize a score dataframe and find candidates cast and candidates on any ballot.
+
+        Candidates cast are candidates with positive scores on positive-weight ballots. The
+        candidates are every score column regardless of its scores or the ballot weights.
 
         Args:
             df (pd.DataFrame): Profile dataframe with candidate-labelled scores, shared columns,
                 and an index named Ballot Index.
 
         Returns:
-            tuple[pd.DataFrame, tuple[Candidate, ...]]: A copy with normalized score-column names
-                and candidates cast.
+            tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]: A copy with
+                normalized score-column names, candidates cast, and all candidates in the df.
 
         Raises:
             ProfileError: Required candidates or columns are missing, the index name is invalid,
@@ -435,7 +438,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 raise ProfileError(f"Candidate column '{candidate}' not in dataframe: {df.columns}")
 
         candidates_cast = self.__find_candidates_cast_from_init_score_df(df)
-        return df, candidates_cast
+        all_candidates = tuple(df.columns.difference([VOTER_SET_COLUMN, WEIGHT_COLUMN], sort=False))
+        return df, candidates_cast, all_candidates
 
     def get_ballot(self, row: int) -> ScoreBallot:
         """
@@ -538,8 +542,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         probability. If a row's voter set is non-empty, the voter sets will be partitioned into
         selected and unselected voters.
 
-        Mapped scores only need to form a valid profile. Candidate(s) given a positive score by
-        ``row_transform_fn`` are appended to the profile's candidates.
+        Mapped scores only need to form a valid profile. Mapping can only change the scores of
+        existing candidates, so candidates are never added by the map function.
 
         Args:
             row_transform_fn (ScoreRowTransformFn): Function applied to each selected ballot's
@@ -635,8 +639,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         if unselected_matrix is not None and len(unselected_matrix):
             result_matrix = _concatenate_score_matrices(
                 [unselected_matrix, transformed_matrix],
-                transformed_matrix.candidates,
-                keep_undeclared_columns=True,
+                self._matrix.candidates,
+                self._matrix.score_columns,
             )
         else:
             result_matrix = transformed_matrix
@@ -765,21 +769,29 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 "All candidates must be unique. Two or more candidates have the same identity after"
                 " transform."
             )
+
+        transformed_matrix._validate_score_columns()
         # validate candidates with non-positive score or on zero-weight ballots
         cands_to_check = (*transformed_matrix.candidates, *transformed_matrix.score_columns)
         _validate_candidate_names(
             cands_to_check, "the candidates added by profile_transform", require_stripped_names=True
         )
 
-        transformed_matrix._validate_score_columns()
-
         if unselected_matrix is not None and len(unselected_matrix):
             existing_cands = set(self.candidates)
-            candidates = self.candidates + tuple(
+            new_cands = tuple(
                 cand for cand in transformed_matrix.candidates if cand not in existing_cands
             )
+            candidates = self.candidates + new_cands
+
+            existing_cols = set(self._matrix.score_columns)
+            new_cols = tuple(
+                col for col in transformed_matrix.score_columns if col not in existing_cols
+            )
+            score_columns = self._matrix.score_columns + new_cols
+
             result_matrix = _concatenate_score_matrices(
-                [unselected_matrix, transformed_matrix], candidates, keep_undeclared_columns=True
+                [unselected_matrix, transformed_matrix], candidates, score_columns
             )
         else:
             result_matrix = transformed_matrix

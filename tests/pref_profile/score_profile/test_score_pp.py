@@ -24,24 +24,33 @@ def test_init():
 
 
 @pytest.mark.parametrize("undeclared_weight", [0, 1])
-def test_undeclared_scored_candidates_require_zero_weight(undeclared_weight: int) -> None:
+def test_scored_candidates_must_be_declared_at_any_ballot_weight(
+    undeclared_weight: int,
+) -> None:
+    ballots = [ScoreBallot(scores={"A": 1}), ScoreBallot(scores={"X": 3}, weight=undeclared_weight)]
+
+    with pytest.raises(ProfileError, match="Candidate X found in ballot"):
+        ScoreProfile(ballots=ballots, candidates=["A"])
+
+
+def test_inferred_candidates_include_candidates_only_on_zero_weight_ballots() -> None:
     ballots = [
         ScoreBallot(scores={"X": 2}, weight=0),
         ScoreBallot(scores={"A": 1}),
-        ScoreBallot(scores={"X": 3}, weight=undeclared_weight),
+        ScoreBallot(scores={"X": 3}, weight=0),
     ]
-    if undeclared_weight > 0:
-        with pytest.raises(ProfileError, match="Candidate X found in ballot"):
-            ScoreProfile(ballots=ballots, candidates=["A"])
-        return
+    profile = ScoreProfile(ballots=ballots)
 
-    profile = ScoreProfile(ballots=ballots, candidates=["A"])
-    assert profile.candidates == profile.candidates_cast == ("A",)
+    assert profile.candidates == ("X", "A")
+    assert profile.candidates_cast == ("A",)
     assert profile.to_df()["X"].iloc[::2].tolist() == [2, 3]
     assert profile.to_df()["Weight"].tolist() == [0, 1, 0]
 
-    from_df = ScoreProfile(df=profile.to_df(), candidates=["A"])
+    from_df = ScoreProfile(df=profile.to_df(), candidates=["X", "A"])
     pd.testing.assert_frame_equal(profile.to_df(), from_df.to_df())
+
+    with pytest.raises(ValueError, match="outside the declared candidates"):
+        ScoreProfile(df=profile.to_df(), candidates=["A"])
 
 
 def test_unique_cands_validator():
@@ -397,7 +406,7 @@ def test_ballot_materialization_reads_arrays_and_preserves_values(
         }
     )
     score_df.index.name = "Ballot Index"
-    profile = ScoreProfile(df=score_df, candidates=(1, "A"))
+    profile = ScoreProfile(df=score_df, candidates=(1, "A", "zero"))
     expected = tuple(
         convert_row_to_score_ballot(row, profile.candidates)
         for _, row in profile.to_df().iterrows()
@@ -408,7 +417,7 @@ def test_ballot_materialization_reads_arrays_and_preserves_values(
     assert profile.ballots == expected
     assert profile.ballots[0].scores == {1: 3.0, "A": 0.0}
     assert profile.ballots[1].scores is None
-    assert profile.ballots[2].scores == {1: 0.0, "A": 2.0}
+    assert profile.ballots[2].scores == {1: 0.0, "A": 2.0, "zero": 9.0}
     assert profile.ballots is profile.ballots
     assert type(profile.ballots[0].weight) is type(weight)
 

@@ -235,28 +235,16 @@ def _build_score_matrix(scores_rows: list[NDArray], matrix: ScoreMatrix) -> Scor
         matrix (ScoreMatrix): Matrix the scores came from, whose weights and voter sets they keep.
 
     Returns:
-        ScoreMatrix: Matrix of the scores. Candidates are ``matrix``'s, followed by candidates of
-            undeclared score columns that a positive-weight ballot now scores above 0, in sorted
-            order.
+        ScoreMatrix: Matrix of the scores, with ``matrix``'s score columns and candidates.
     """
     scores = np.array(scores_rows, dtype=np.float64).reshape(
         len(scores_rows), len(matrix.score_columns)
-    )
-    scored_columns = np.flatnonzero(
-        np.any(scores[matrix.voter_weight_data.weights > 0] > 0, axis=0)
-    )
-    cands_scored = {matrix.score_columns[column] for column in scored_columns}
-    existing_cands = set(matrix.candidates)
-    added_cands = tuple(
-        cand
-        for cand in sort_candidates_pseudo_lexicographically(cands_scored)
-        if cand not in existing_cands
     )
     return ScoreMatrix(
         voter_weight_data=matrix.voter_weight_data,
         scores=scores,
         score_columns=matrix.score_columns,
-        candidates=matrix.candidates + added_cands,
+        candidates=matrix.candidates,
     )
 
 

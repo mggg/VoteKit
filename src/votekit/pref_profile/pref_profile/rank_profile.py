@@ -127,15 +127,15 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
     This specializes PreferenceProfile with RankMatrix and RankBallot. Shared candidate and
     weight validation follows the PreferenceProfile contract.
 
-    Zero-weight ballots may name candidates outside the declared candidate universe. Their data
-    remain stored in the matrix, but they do not contribute to candidates_cast. Candidate names
-    and ballot structure are still validated regardless of weight.
+    Candidates contains every candidate on a ballot of any weight, but candidates_cast contains only
+    the candidates ranked on positive-weight ballots. Candidate names and ballot structure are
+    validated regardless of weight.
 
     Args:
         ballots (Sequence[Ballot], optional): Ranked ballots. Other ballot types are rejected.
             Defaults to empty tuple.
         candidates (Sequence[Candidate], optional): Declared candidates. Defaults to empty tuple,
-            which infers candidates from positive-weight ballots or dataframe rows.
+            which infers every candidate from all ballots or dataframe rows.
         max_ranking_length (int | None, optional): Maximum permitted ranking length. Defaults to
             None. None and 0 infer the length from ballots. A nonempty dataframe requires an
             explicit nonzero length.
@@ -175,16 +175,16 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         self.max_ranking_length = 0 if max_ranking_length is None else max_ranking_length
 
         if df.equals(pd.DataFrame()):
-            rank_df, self.candidates_cast = self._init_from_rank_ballots(
+            rank_df, self.candidates_cast, ranked_cands = self._init_from_rank_ballots(
                 cast(Sequence[RankBallot], ballots)
             )
 
         else:
-            rank_df, self.candidates_cast = self._init_from_rank_df(df)
+            rank_df, self.candidates_cast, ranked_cands = self._init_from_rank_df(df)
 
         if self.candidates == tuple():
             self.candidates = _normalize_unique_candidates(
-                self.candidates_cast, f"{type(self).__name__}.candidates"
+                ranked_cands, f"{type(self).__name__}.candidates"
             )
 
         self._validate_candidates()
@@ -212,6 +212,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         idx: int,
         rank_ballot: RankBallot,
         candidates_cast: list[Candidate],
+        ranked_cands: list[Candidate],
         num_ballots: int,
     ):
         """
@@ -223,6 +224,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             rank_ballot (RankBallot): Ballot.
             candidates_cast (list[Candidate]): Candidates cast, updated in place.
                 Only positive-weight ballots contribute. Names can be strings or integers.
+            ranked_cands (list[Candidate]): Candidates on any ballot, updated in place. All ballots,
+                including zero-weight ballots, contribute. Names can be strings or integers.
             num_ballots (int): Total number of ballots.
         """
 
@@ -231,11 +234,13 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         for j, cand_set in enumerate(rank_ballot.ranking):
             for c in cand_set:
-                if rank_ballot.weight > 0 and self.candidates and c not in self.candidates:
+                if self.candidates and c not in self.candidates:
                     raise ProfileError(
                         f"Candidate {c} found in ballot {rank_ballot} but not in "
                         f"candidate list {self.candidates}."
                     )
+                if c not in ranked_cands:
+                    ranked_cands.append(c)
                 if rank_ballot.weight > 0 and c not in candidates_cast:
                     candidates_cast.append(c)
 
@@ -258,6 +263,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         idx: int,
         rank_ballot: RankBallot,
         candidates_cast: list[Candidate],
+        ranked_cands: list[Candidate],
         num_ballots: int,
     ):
         """
@@ -269,6 +275,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             rank_ballot (RankBallot): Ballot.
             candidates_cast (list[Candidate]): Candidates cast, updated in place.
                 Only positive-weight ballots contribute. Names can be strings or integers.
+            ranked_cands (list[Candidate]): Candidates ranked on any ballot, updated in place.
+                All ballots, including zero-weight ballots, contribute. Names can be strings or
+                integers.
             num_ballots (int): Total number of ballots.
         """
         rank_ballot_data[WEIGHT_COLUMN][idx] = rank_ballot.weight
@@ -282,6 +291,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
                 idx=idx,
                 rank_ballot=rank_ballot,
                 candidates_cast=candidates_cast,
+                ranked_cands=ranked_cands,
                 num_ballots=num_ballots,
             )
 
@@ -341,15 +351,16 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
     def _init_from_rank_ballots(
         self, ballots: Sequence[RankBallot]
-    ) -> tuple[pd.DataFrame, tuple[Candidate, ...]]:
+    ) -> tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]:
         """
-        Build candidate-set dataframe rows and collect candidates on positive-weight ballots.
+        Build candidate-set dataframe rows and collect candidates on ballots.
 
         Args:
             ballots (Sequence[RankBallot]): Ballots in the order their rows should appear.
 
         Returns:
-            tuple[pd.DataFrame, tuple[Candidate, ...]]: Ranking dataframe and candidates cast.
+            tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]: Ranking dataframe,
+                candidates cast, and candidates ranked on any ballot.
                 Dataframe cells contain candidate sets; matrix construction assigns their IDs.
 
         Raises:
@@ -363,6 +374,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         num_ballots, rank_ballot_data = self.__init_rank_ballot_data(ballots)
 
         candidates_cast: list[Candidate] = []
+        ranked_cands: list[Candidate] = []
 
         for i, b in enumerate(ballots):
             self.__update_rank_ballot_data_attrs(
@@ -370,6 +382,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
                 idx=i,
                 rank_ballot=b,
                 candidates_cast=candidates_cast,
+                ranked_cands=ranked_cands,
                 num_ballots=num_ballots,
             )
 
@@ -377,7 +390,7 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             rank_ballot_data=rank_ballot_data,
         )
 
-        return df, tuple(candidates_cast)
+        return df, tuple(candidates_cast), tuple(ranked_cands)
 
     def __validate_init_rank_df_params(self, df: pd.DataFrame) -> None:
         """
@@ -469,9 +482,33 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         return tuple(candidates_cast_list)
 
-    def _init_from_rank_df(self, df: pd.DataFrame) -> tuple[pd.DataFrame, tuple[Candidate, ...]]:
+    def __find_ranked_candidates_from_init_rank_df(self, df: pd.DataFrame) -> tuple[Candidate, ...]:
         """
-        Normalize a ranking dataframe and identify candidates on positive-weight rows.
+        Find candidates ranked on any dataframe row, including zero-weight rows, excluding tilde.
+
+        Args:
+            df (pd.DataFrame): Profile dataframe with ranking columns of candidate sets and weights.
+
+        Returns:
+            tuple[Candidate, ...]: Distinct candidates in pseudo-lexicographic order when names
+                support sorting. Invalid names are retained for subsequent candidate validation.
+        """
+        ranking_cols = [c for c in df.columns if c.startswith(RANKING_COLUMN_PREFIX)]
+        ranked_cands: set[Candidate] = set().union(*df[ranking_cols].to_numpy().ravel())
+
+        ranked_cands.discard("~")
+
+        try:
+            return tuple(sort_candidates_pseudo_lexicographically(ranked_cands))
+        except TypeError:
+            # catch when an invalid candidate is ranked, defer error handling to validation
+            return tuple(ranked_cands)
+
+    def _init_from_rank_df(
+        self, df: pd.DataFrame
+    ) -> tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]:
+        """
+        Normalize a ranking dataframe and identify candidates on positive-weight rows and all rows.
 
         An empty dataframe resets the profile's maximum ranking length to zero.
 
@@ -480,8 +517,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
                 and an index named Ballot Index.
 
         Returns:
-            tuple[pd.DataFrame, tuple[Candidate, ...]]: A copy with normalized ranking sets and
-                candidates cast. Candidate-set IDs are encoded during matrix construction.
+            tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]: A copy with
+                normalized ranking sets, candidates cast, and candidates on any row.
+                Candidate-set IDs are encoded during matrix construction.
 
         Raises:
             ProfileError: Required construction parameters, columns, or the index name are invalid.
@@ -492,11 +530,12 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         self.__validate_init_rank_df(df)
         df = _normalize_rank_df_candidates(df, f"{type(self).__name__}.candidates_cast")
         candidates_cast = self.__find_candidates_cast_from_init_rank_df(df)
+        ranked_cands = self.__find_ranked_candidates_from_init_rank_df(df)
 
         if len(df) == 0:
             self.max_ranking_length = 0
 
-        return df, candidates_cast
+        return df, candidates_cast, ranked_cands
 
     def _find_max_ranking_length(self) -> int:
         """
@@ -1264,19 +1303,18 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         """
         Replace ballot weights while sharing immutable rankings, voters, and index labels.
 
+        A profile's candidates_cast can change if the new weights change which candidates received
+        votes, but the profile's candidates remain the same.
+
         Args:
             weights (NDArray): One replacement weight per ballot, in source row order.
 
         Returns:
-            RankProfile: Plain rank profile with owned weights and recomputed totals and active
-                candidates. An empty candidate universe is inferred from the new active rows.
+            RankProfile: Plain rank profile with owned weights, the same candidates, and recomputed
+                totals and candidates cast.
 
         Raises:
-            ProfileError: Replacement weights are invalid or newly active candidates fall outside
-                a nonempty declared candidate universe.
+            ProfileError: Replacement weights are invalid.
         """
         new_matrix = self._matrix.with_weights(weights)
-        profile = RankProfile._from_matrix(new_matrix, max_ranking_length=self.max_ranking_length)
-        profile._validate_candidates()
-
-        return profile
+        return RankProfile._from_matrix(new_matrix, max_ranking_length=self.max_ranking_length)

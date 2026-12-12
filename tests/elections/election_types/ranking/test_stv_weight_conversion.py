@@ -114,25 +114,23 @@ def test_conversion_updates_active_candidates_and_total():
     assert profile.total_ballot_wt == 2
 
 
-@pytest.mark.parametrize("has_declared_candidates", [False, True])
-def test_conversion_validates_newly_active_undeclared_candidates(has_declared_candidates):
+@pytest.mark.parametrize("has_positive_weight_ballot", [False, True])
+def test_conversion_casts_candidates_on_reweighted_zero_weight_ballots(
+    has_positive_weight_ballot,
+):
     ballots = [RankBallot(ranking=[{"B"}], weight=0)]
 
-    if has_declared_candidates:
+    if has_positive_weight_ballot:
         ballots.append(RankBallot(ranking=[{"A"}], weight=1))
 
     profile = RankProfile(ballots=ballots)
+    converted = convert_profile_weights(profile, lambda weight: 1)
 
-    if has_declared_candidates:
-        with pytest.raises(ProfileError, match="not a subset"):
-            convert_profile_weights(profile, lambda weight: 1)
-    else:
-        converted = convert_profile_weights(profile, lambda weight: 1)
-
-        assert converted.candidates == ("B",)
-        assert converted.candidates_cast == ("B",)
-
-    assert profile.candidates == (("A",) if has_declared_candidates else ())
+    # inferred candidates are in first-appearance order, and B's ballot comes first
+    assert profile.candidates == (("B", "A") if has_positive_weight_ballot else ("B",))
+    assert converted.candidates == profile.candidates
+    assert profile.candidates_cast == (("A",) if has_positive_weight_ballot else ())
+    assert converted.candidates_cast == (("A", "B") if has_positive_weight_ballot else ("B",))
 
 
 def test_conversion_passes_float_to_callback_and_propagates_its_error():

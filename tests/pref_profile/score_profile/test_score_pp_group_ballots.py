@@ -145,7 +145,7 @@ def test_score_grouping_candidates_cast_requires_positive_weight_and_score():
     source["unused"] = np.nan
     source["Voter Set"] = pd.Series([frozenset(), frozenset()], dtype=object)
     source.index.name = "Ballot Index"
-    profile = ScoreProfile(df=source, candidates=("B", "A", "unused"))
+    profile = ScoreProfile(df=source, candidates=("B", "A", "unused", "C"))
 
     grouped = profile.group_ballots()
 

@@ -76,7 +76,7 @@ def test_from_df_validation_errors():
         )
 
 
-@pytest.mark.parametrize("declared_candidates", [(" A ", " unused "), ("A", "unused")])
+@pytest.mark.parametrize("declared_candidates", [(" A ", " B ", " unused "), ("A", "B", "unused")])
 def test_from_df_normalizes_candidate_identities_without_mutating_input(declared_candidates):
     source = (
         ScoreProfile(
@@ -91,7 +91,7 @@ def test_from_df_normalizes_candidate_identities_without_mutating_input(declared
 
     result = ScoreProfile(df=source, candidates=declared_candidates)
 
-    assert result.candidates == result._matrix.candidates == ("A", "unused")
+    assert result.candidates == result._matrix.candidates == ("A", "B", "unused")
     assert result.candidates_cast == ("A",)
     assert result._matrix.score_columns == ("A", "B", "unused")
     assert result.ballots[0].scores == {"A": 2}

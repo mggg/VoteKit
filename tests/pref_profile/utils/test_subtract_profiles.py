@@ -336,7 +336,7 @@ def test_subtract_score_profiles_with_zero_score_undeclared_candidate_does_not_m
     )
     subtracted_df.index.name = "Ballot Index"
 
-    subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A"])
+    subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
     result = base_profile - subtracted_profile
     assert result.total_ballot_wt == 3
 
@@ -349,7 +349,7 @@ def test_subtract_score_profiles_with_zero_score_undeclared_candidate_list_does_
     )
 
     subtracted_df.index.name = "Ballot Index"
-    subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A"])
+    subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
     result = subtract_profiles(base_profile, [subtracted_profile])
     assert result.total_ballot_wt == 3
 
@@ -362,6 +362,6 @@ def test_subtract_score_profiles_zero_score_undeclared_candidate_and_empty_profi
     )
 
     subtracted_df.index.name = "Ballot Index"
-    subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A"])
+    subtracted_profile = ScoreProfile(df=subtracted_df, candidates=["A", "B"])
     result = subtract_profiles(base_profile, [subtracted_profile, ScoreProfile()])
     assert result.total_ballot_wt == 3

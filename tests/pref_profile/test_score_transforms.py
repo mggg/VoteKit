@@ -1,5 +1,4 @@
 import numpy as np
-import pandas as pd
 import pytest
 
 from votekit.ballot import ScoreBallot
@@ -111,19 +110,6 @@ def test_jitter_stops_at_max_score():
     expected = [{"A": 3, "B": 3}, {"A": 2, "B": 3}, {"A": 3, "B": 2}]
     assert len(scores) == len(expected)
     assert all(score in scores for score in expected)
-
-
-def test_jitter_never_changes_an_undeclared_column():
-    # Z is a score column but not a declared candidate
-    df = pd.DataFrame(
-        {"A": [1.0], "B": [1.0], "Z": [np.nan], "Voter Set": [set()], "Weight": [100.0]}
-    )
-    df.index.name = "Ballot Index"
-    profile = ScoreProfile(df=df, candidates=["A", "B"])
-
-    transformed = profile.transform(JitterScores(), rng=0)
-
-    assert transformed.to_df()["Z"].isna().all()
 
 
 def test_jitter_rejects_a_score_already_above_max_score():
@@ -242,19 +228,6 @@ def test_shuffle_moves_unscored_candidates_scores_if_declared():
     b_scored = shuffled.loc[shuffled["B"] == 2, "Weight"].sum()
     assert b_scored / 600 == pytest.approx(1 / 2, abs=0.06)
     assert (shuffled["A"].isna() == (shuffled["B"] == 2)).all()
-
-
-def test_shuffle_never_changes_an_undeclared_column():
-    df = pd.DataFrame(
-        {"A": [1.0], "B": [0.0], "Z": [0.0], "Voter Set": [frozenset()], "Weight": [300.0]}
-    )
-    df.index.name = "Ballot Index"
-    profile = ScoreProfile(df=df, candidates=["A", "B"])
-
-    shuffled = profile.transform(ShuffleScores(), rng=0)
-
-    assert (shuffled.to_df()["Z"] == 0).all()
-    assert shuffled.candidates == ("A", "B")
 
 
 def test_shuffle_makes_a_declared_candidate_with_only_zero_scores_cast():

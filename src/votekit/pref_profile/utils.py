@@ -560,7 +560,7 @@ def _sum_score_profiles(score_profiles: Sequence[PreferenceProfile]) -> ScorePro
     )
     validated_profiles = cast(Sequence[ScoreProfile], score_profiles)
     matrices = [profile._matrix for profile in validated_profiles]
-    return ScoreProfile._from_matrix(_concatenate_score_matrices(matrices, candidates))
+    return ScoreProfile._from_matrix(_concatenate_score_matrices(matrices, candidates, candidates))
 
 
 def sum_profiles(profiles: Sequence[PreferenceProfile]) -> PreferenceProfile:
@@ -641,16 +641,6 @@ def subtract_profiles(
     if isinstance(subtracted_profiles, PreferenceProfile):
         subtracted_profile = subtracted_profiles
     else:
-        if isinstance(base_profile, ScoreProfile):
-            # Preserve explicit zero scores outside the declared candidate universe.
-            subtracted_profiles = [
-                ScoreProfile._from_matrix(
-                    replace(profile._matrix, candidates=profile._matrix.score_columns)
-                )
-                if isinstance(profile, ScoreProfile)
-                else profile
-                for profile in subtracted_profiles
-            ]
         subtracted_profile = sum_profiles(subtracted_profiles)
 
     if isinstance(base_profile, RankProfile):
@@ -869,7 +859,7 @@ def _subtract_score_profiles(
             set(base_matrix.score_columns).union(other_matrix.score_columns)
         )
     )
-    combined = _concatenate_score_matrices(comparison_matrices, candidates)
+    combined = _concatenate_score_matrices(comparison_matrices, candidates, candidates)
     first_rows, group_ids = combined._group_score_rows()
 
     rows, data = _subtract_grouped_weights(
