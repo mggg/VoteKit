@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import csv
-import io
 from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
 from numbers import Real
@@ -20,12 +18,10 @@ from votekit._df_schema import (
 from votekit.ballot import Ballot, ScoreBallot
 from votekit.constants import EMPTY_VOTER_SET
 from votekit.exceptions import ProfileError, TransformContractError
-from votekit.pref_profile.csv_utils import (
-    _parse_ballot_from_score_csv,
-    _parse_profile_data_from_score_csv,
-    _validate_score_csv_format,
+from votekit.pref_profile.io.csv import read_score_csv, write_score_csv
+from votekit.pref_profile.pref_profile._candidate_names import (
+    _normalize_unique_candidates,
 )
-from votekit.pref_profile.pref_profile._candidate_names import _normalize_unique_candidates
 from votekit.pref_profile.pref_profile.preference_profile import PreferenceProfile
 from votekit.pref_profile.profile_matrix import ScoreMatrix
 from votekit.pref_profile.profile_matrix.score_matrix import _concatenate_score_matrices
@@ -45,7 +41,7 @@ from votekit.pref_profile.profile_transform.transform_utils import (
     _validate_one_voter_per_unit_weight,
 )
 from votekit.pref_profile.utils import _subtract_score_profiles, _sum_score_profiles
-from votekit.types import Candidate, Numeric
+from votekit.types import Candidate
 from votekit.utils import _validate_candidate_names, sort_candidates_pseudo_lexicographically
 
 
@@ -870,102 +866,6 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
     __repr__ = __str__
 
-    def __to_score_csv_header(
-        self, candidate_mapping: dict[Candidate, str], include_voter_set: bool
-    ) -> list[list]:
-        """
-        Construct the header rows for the PrefProfile a custom CSV format.
-
-        Args:
-            candidate_mapping (dict[Candidate, str]): Candidate name mapped to integer IDs.
-                integer IDs are cast to strings for csv.
-                Candidates can be strings, integers, or mix of both.
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-        """
-        header = [
-            ["VoteKit ScoreProfile", "v2"],
-            ["Candidates"],
-            [
-                f"({c}:{type(c).__name__}:{cand_label})"
-                for c, cand_label in candidate_mapping.items()
-            ],
-        ]
-        header += [["Includes Voter Set"], [str(include_voter_set)]]
-        header += [["="] * 10]
-
-        return header
-
-    def __to_score_csv_score_list(self, score_ballot: ScoreBallot) -> list[float | str]:
-        """
-        Create CSV score cells in declared candidate order.
-
-        Args:
-            score_ballot (ScoreBallot): Ballot to export.
-
-        Returns:
-            list[float | str]: Score cells in declared candidate order; each candidate has a
-                positive score or 0.
-        """
-        if score_ballot.scores is not None:
-            return [score_ballot.scores[c] for c in self.candidates]
-
-        return [""] * len(self.candidates)
-
-    def __to_score_csv_ballot_row(
-        self,
-        score_ballot: ScoreBallot,
-        include_voter_set: bool,
-        weight_precision: int,
-    ) -> list[Numeric | str]:
-        """
-        Create the row for a ballot in the profile.
-
-        Args:
-            score_ballot (ScoreBallot): Ballot.
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-            weight_precision (int): Number of decimals to round float weights to.
-
-        Returns:
-            list[Numeric | str]: CSV cells containing scores, weight, separators, and optional
-                voter names.
-        """
-        row: list[Numeric | str] = [
-            *self.__to_score_csv_score_list(score_ballot),
-            "&",
-            round(score_ballot.weight, weight_precision),
-            "&",
-        ]
-
-        if include_voter_set:
-            row += [v for v in sorted(score_ballot.voter_set)]
-
-        return row
-
-    def __to_score_csv_data_column_names(
-        self, include_voter_set: bool, candidate_mapping: dict[Candidate, str]
-    ) -> list:
-        """
-        Create the data column header.
-
-        Args:
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-            candidate_mapping (dict[Candidate, str]): Maps candidate names to IDs.
-                Candidates can be strings, integers, or mix of both.
-        """
-        data_col_names = [f"{cand_label}" for cand_label in candidate_mapping.values()]
-        # NOTE: CSV layout puts Weight before Voter Set, the reverse of df. CSV does not affect the
-        # df column order. Don't reorder here: from_csv reads Weight by position, so existing CSVs
-        # will break if the order is changed.
-        data_col_names += ["&", WEIGHT_COLUMN, "&"]
-
-        if include_voter_set:
-            data_col_names += [VOTER_SET_COLUMN]
-
-        return data_col_names
-
     def to_csv(
         self,
         fpath: str | PathLike | Path | None = None,
@@ -989,43 +889,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             ProfileError: Cannot write a profile with no ballots to a csv.
             ValueError: The file path is empty or the profile contains Fraction weights.
         """
-        if fpath is not None and str(fpath) == "":
-            raise ValueError("File path must be provided.")
-
-        if len(self.ballots) == 0:
-            raise ProfileError("Cannot write a profile with no ballots to a csv.")
-
-        if self._matrix.voter_weight_data.has_fraction_weights:
-            raise ValueError(
-                "ScoreProfile CSV does not support rational weights. Convert a copied profile "
-                "to float first if a lossy export is acceptable."
-            )
-
-        candidate_mapping = {c: str(i) for i, c in enumerate(self.candidates)}
-
-        header = self.__to_score_csv_header(candidate_mapping, include_voter_set)
-        data_col_names = self.__to_score_csv_data_column_names(include_voter_set, candidate_mapping)
-        ballot_rows = [
-            self.__to_score_csv_ballot_row(b, include_voter_set, weight_precision)
-            for b in self.ballots
-        ]
-        rows = header + [data_col_names] + ballot_rows
-
-        if fpath is None:
-            sio = io.StringIO(newline="")
-            writer = csv.writer(sio)
-            writer.writerows(rows)
-            return sio.getvalue()
-
-        with open(
-            str(fpath),
-            "w",
-            newline="",
-            encoding="utf-8",
-        ) as csvfile:
-            writer = csv.writer(csvfile)
-            writer.writerows(rows)
-        return None
+        return write_score_csv(self, fpath, include_voter_set, weight_precision)
 
     @classmethod
     def from_csv(cls, fpath: str | PathLike | Path) -> Self:
@@ -1045,32 +909,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             ProfileError: If the loaded ballots or candidates violate profile constraints.
 
         """
-        with open(str(fpath), "r") as file:
-            reader = csv.reader(file)
-            csv_data = list(reader)
-
-        _validate_score_csv_format(csv_data)
-
-        (
-            inv_candidate_mapping,
-            includes_voter_set,
-            break_indices,
-        ) = _parse_profile_data_from_score_csv(csv_data)
-
-        ballots = [
-            _parse_ballot_from_score_csv(
-                row,
-                includes_voter_set,
-                break_indices,
-                inv_candidate_mapping,
-            )
-            for row in csv_data[7:]
-        ]
-
-        return cls(
-            ballots=tuple(ballots),
-            candidates=tuple(inv_candidate_mapping.values()),
-        )
+        ballots, candidates = read_score_csv(fpath)
+        return cls(ballots=ballots, candidates=candidates)
 
     @staticmethod
     def _from_matrix(matrix: ScoreMatrix) -> ScoreProfile:

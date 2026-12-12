@@ -1,15 +1,28 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from os import PathLike
+from typing import TYPE_CHECKING
+
 from votekit._df_schema import VOTER_SET_COLUMN, WEIGHT_COLUMN
+from votekit.ballot import ScoreBallot
 from votekit.types import Candidate
 
-from ...ballot import ScoreBallot
-from .csv_utils import (
+from .common import (
     VALID_TYPE_MAP,
+    _ballot_suffix,
+    _candidate_cells,
+    _column_names,
+    _read_rows,
     _validate_csv_ballot_row_break_idxs,
     _validate_csv_ballot_voter_set,
     _validate_csv_ballot_weight,
+    _validate_export,
+    _write_rows,
 )
+
+if TYPE_CHECKING:
+    from votekit.pref_profile.pref_profile import ScoreProfile
 
 CANDIDATES_HEADER_ROW = 1
 CANDIDATES_MAPPING_ROW = CANDIDATES_HEADER_ROW + 1
@@ -18,6 +31,86 @@ VOTER_SET_VALUE_ROW = VOTER_SET_HEADER_ROW + 1
 EQ_SIGN_ROW = 5
 COLUMN_NAMES_ROW = 6
 DATA_START_ROW = COLUMN_NAMES_ROW + 1
+
+
+def write_score_csv(
+    profile: ScoreProfile,
+    fpath: str | PathLike | None,
+    include_voter_set: bool,
+    weight_precision: int,
+) -> str | None:
+    """
+    Serialize a score profile in VoteKit's v2 CSV format.
+
+    Args:
+        profile (ScoreProfile): Profile to export.
+        fpath (str | PathLike | None): Destination file or None for string output.
+        include_voter_set (bool): Include sorted voter names after each weight.
+        weight_precision (int): Decimal places for floating-point weights.
+
+    Returns:
+        str | None: CSV text if no path was supplied, otherwise None.
+
+    Raises:
+        ProfileError: The profile has no ballots.
+        ValueError: The path is empty or the profile contains rational weights.
+    """
+    _validate_export(profile, fpath, "ScoreProfile")
+    candidate_mapping = {c: str(i) for i, c in enumerate(profile.candidates)}
+    rows: list[Sequence[object]] = [
+        ["VoteKit ScoreProfile", "v2"],
+        ["Candidates"],
+        _candidate_cells(candidate_mapping),
+        ["Includes Voter Set"],
+        [str(include_voter_set)],
+        ["="] * 10,
+        _column_names(list(candidate_mapping.values()), include_voter_set),
+    ]
+
+    for ballot in profile.ballots:
+        scores = ballot.scores or {}
+        cells: list[object] = [scores.get(c, "") for c in profile.candidates]
+        cells.extend(_ballot_suffix(ballot, include_voter_set, weight_precision))
+        rows.append(cells)
+
+    return _write_rows(rows, fpath)
+
+
+def read_score_csv(
+    fpath: str | PathLike,
+) -> tuple[tuple[ScoreBallot, ...], tuple[Candidate, ...]]:
+    """
+    Read and validate the constructor inputs for a score profile.
+
+    Args:
+        fpath (str | PathLike): VoteKit CSV file.
+
+    Returns:
+        tuple: Ballots and declared candidates in file order.
+
+    Raises:
+        ValueError: The file does not follow the VoteKit score CSV format.
+    """
+    csv_data = _read_rows(fpath)
+    _validate_score_csv_format(csv_data)
+
+    (
+        inv_candidate_mapping,
+        includes_voter_set,
+        break_indices,
+    ) = _parse_profile_data_from_score_csv(csv_data)
+
+    ballots = tuple(
+        _parse_ballot_from_score_csv(
+            row,
+            includes_voter_set,
+            break_indices,
+            inv_candidate_mapping,
+        )
+        for row in csv_data[DATA_START_ROW:]
+    )
+
+    return ballots, tuple(inv_candidate_mapping.values())
 
 
 def _parse_profile_data_from_score_csv(

@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import os
-import pickle
-import urllib.request
 import warnings
 from collections.abc import Iterator, Sequence
 from functools import cached_property
@@ -15,6 +12,7 @@ import pandas as pd
 from votekit._df_schema import RANKING_COLUMN_PREFIX
 from votekit.ballot import Ballot, RankBallot, ScoreBallot
 from votekit.exceptions import ProfileError
+from votekit.pref_profile.io.pickle import read_pickle, write_pickle
 from votekit.pref_profile.pref_profile._candidate_names import _normalize_unique_candidates
 from votekit.pref_profile.profile_matrix import ProfileMatrix
 from votekit.pref_profile.profile_matrix.shared_data import _sum_ballot_weights
@@ -434,6 +432,50 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         """
         raise NotImplementedError
 
+    def to_csv(
+        self,
+        fpath: str | PathLike | Path | None = None,
+        include_voter_set: bool = False,
+        weight_precision: int = 2,
+    ) -> str | None:
+        """
+        Export a ranked or scored profile in VoteKit CSV format.
+
+        Args:
+            fpath (str | PathLike | Path | None, optional): Path to the saved csv. If None,
+                returns the CSV content as a string instead of writing to disk. Defaults to None.
+            include_voter_set (bool, optional): Whether or not to include the voter set of each
+                ballot. Defaults to False.
+            weight_precision (int): Number of decimals to round float weights to. Defaults to 2.
+
+        Returns:
+            str | None: The CSV content as a string when ``fpath`` is None, otherwise None.
+
+        Raises:
+            NotImplementedError: The base profile has no CSV format.
+            ProfileError: Cannot write a profile with no ballots to a csv.
+            ValueError: The file path is empty or the profile contains Fraction weights.
+        """
+        raise NotImplementedError
+
+    @classmethod
+    def from_csv(cls, fpath: str | PathLike | Path) -> Self:
+        """
+        Load a VoteKit CSV file using the selected profile type.
+
+        Args:
+            fpath (str | PathLike | Path): Path to a ranked or scored CSV file.
+
+        Returns:
+            Self: Profile constructed by the concrete class.
+
+        Raises:
+            NotImplementedError: The base profile cannot infer a CSV format.
+            ValueError: The file does not match the selected format.
+            ProfileError: The data violates profile constraints.
+        """
+        raise NotImplementedError
+
     def to_pickle(self, fpath: str | PathLike | Path):
         """
         Saves profile to pickle file.
@@ -444,25 +486,14 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         Raises:
             ValueError: File path must be provided.
         """
-        if fpath == "":
-            raise ValueError("File path must be provided.")
-        with open(str(fpath), "wb") as f:
-            pickle.dump(self, f)
+        write_pickle(self, fpath)
 
     @classmethod
     def from_pickle(cls, fpath: str | PathLike | Path) -> PreferenceProfile:
         """
-        Reads profile from pickle file.
+        Load a profile from a trusted pickle file or URL.
 
         Args:
             fpath (str | os.PathLike | pathlib.Path): File path to profile. Can be a url.
         """
-        fpath = str(fpath)
-        if not os.path.isfile(fpath):
-            with urllib.request.urlopen(fpath) as response:
-                data = pickle.loads(response.read())
-        else:
-            with open(str(fpath), "rb") as f:
-                data = pickle.load(f)
-        assert isinstance(data, PreferenceProfile)
-        return data
+        return read_pickle(fpath)

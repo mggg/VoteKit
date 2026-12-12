@@ -15,7 +15,7 @@ Direct buffer construction and sampler changes remain in
 ## Checklist
 
 Sources: [cvr_loaders/](../../../../src/votekit/cvr_loaders/),
-[csv_utils/](../../../../src/votekit/pref_profile/csv_utils/), and
+[io/csv/](../../../../src/votekit/pref_profile/io/csv/), and
 [ballot_generator/](../../../../src/votekit/ballot_generator/). Tests:
 [tests/cvr_loaders/](../../../../tests/cvr_loaders/), profile CSV tests, and
 [tests/ballot_generators/](../../../../tests/ballot_generators/).
@@ -45,6 +45,6 @@ internals.
 
 | Owner                                        | Work in this stage                                                                                                                                                                                 |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cvr_loaders/` and `pref_profile/csv_utils/` | Keep parsing and external-input validation. Review operations after parsing for avoidable export/reconstruction; an initial DataFrame or ballot constructor is not itself a migration defect.      |
+| `cvr_loaders/` and `pref_profile/io/csv/` | Keep parsing and external-input validation. Review operations after parsing for avoidable export/reconstruction; an initial DataFrame or ballot constructor is not itself a migration defect.      |
 | `ballot_generator/bloc_slate_generator/`     | Exercise existing grouping and addition with both aggregate and by-bloc outputs. Preserve grouping flags, candidate metadata, and RNG state.                                                       |
 | Stage 6 generator implementations            | Direct sampled-buffer construction, configuration capture, prepared samplers, and Rust RNG integration remain later work. Consumer wiring does not imply that those producer changes are complete. |

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import csv
-import io
 import warnings
 from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
@@ -21,13 +19,9 @@ from votekit._df_schema import (
     WEIGHT_COLUMN,
 )
 from votekit.ballot import Ballot, RankBallot
-from votekit.constants import EMPTY_CANDIDATE_SET, EMPTY_VOTER_SET, END_OF_RANKING_SET
+from votekit.constants import EMPTY_VOTER_SET, END_OF_RANKING_SET
 from votekit.exceptions import ProfileError, TransformContractError
-from votekit.pref_profile.csv_utils import (
-    _parse_ballot_from_rank_csv,
-    _parse_profile_data_from_rank_csv,
-    _validate_rank_csv_format,
-)
+from votekit.pref_profile.io.csv import read_rank_csv, write_rank_csv
 from votekit.pref_profile.pref_profile._candidate_names import (
     _normalize_candidate_name,
     _normalize_unique_candidates,
@@ -1049,114 +1043,6 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
     __repr__ = __str__
 
-    def __to_rank_csv_header(
-        self, candidate_mapping: dict[Candidate, str], include_voter_set: bool
-    ) -> list[list]:
-        """
-        Construct the header rows for the PrefProfile a custom CSV format.
-
-        Args:
-            candidate_mapping (dict[Candidate, str]): Mapping of candidate to ID.
-                Candidates can be strings, integers, or mix of both.
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-        """
-        header = [
-            ["VoteKit RankProfile", "v2"],
-            ["Candidates"],
-            [
-                f"({str(c)}:{type(c).__name__}:{cand_label})"
-                for c, cand_label in candidate_mapping.items()
-            ],
-        ]
-        header += [["Max Ranking Length"], [str(self.max_ranking_length)]]
-        header += [["Includes Voter Set"], [str(include_voter_set)]]
-        header += [["="] * 10]
-
-        return header
-
-    def __to_rank_csv_ranking_list(
-        self, rank_ballot: RankBallot, candidate_mapping: dict[Candidate, str]
-    ) -> list:
-        """
-        Create the list of ranking data for a ballot in the profile.
-
-        Args:
-            rank_ballot (RankBallot): Ballot.
-            candidate_mapping (dict[Candidate, str]): Mapping candidate names to IDs.
-                Candidates can be strings, integers, or mix of both.
-
-        """
-        assert self.max_ranking_length is not None
-
-        if rank_ballot.ranking is not None:
-            ranking_list = [
-                (
-                    set([candidate_mapping[c] for c in cand_set])
-                    if cand_set != EMPTY_CANDIDATE_SET
-                    else "{}"
-                )
-                for cand_set in rank_ballot.ranking
-            ]
-            if len(ranking_list) != self.max_ranking_length:
-                ranking_list += [""] * (self.max_ranking_length - len(ranking_list))
-
-            return ranking_list
-
-        return [""] * self.max_ranking_length
-
-    def __to_rank_csv_ballot_row(
-        self,
-        ballot: RankBallot,
-        include_voter_set: bool,
-        candidate_mapping: dict[Candidate, str],
-        weight_precision: int,
-    ) -> list[list]:
-        """
-        Create the row for a ballot in the profile.
-
-        Args:
-            ballot (Ballot): Ballot.
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-            candidate_mapping (dict[Candidate, int]): Mapping candidate names to
-                integers. Candidates can be strings, integers, or mix of both.
-            weight_precision (int): Number of decimals to round float weights to.
-
-        """
-        row = self.__to_rank_csv_ranking_list(ballot, candidate_mapping)
-        row += ["&"]
-
-        row += [round(ballot.weight, weight_precision), "&"]
-
-        if include_voter_set:
-            row += [v for v in sorted(ballot.voter_set)]
-
-        return row
-
-    def __to_rank_csv_data_column_names(
-        self, include_voter_set: bool, candidate_mapping: dict[Candidate, str]
-    ) -> list:
-        """
-        Create the data column header.
-
-        Args:
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-            candidate_mapping (dict[Candidate, str]): Maps candidate names to
-                prefixes. Candidates can be strings, integers, or mix of both.
-        """
-        data_col_names = list(self._matrix.ranking_columns)
-        # NOTE: CSV layout puts Weight before Voter Set, the reverse of df. CSV does not affect the
-        # df column order. Don't reorder here: from_csv reads Weight by position, so existing CSVs
-        # will break if the order is changed.
-        data_col_names += ["&", WEIGHT_COLUMN, "&"]
-
-        if include_voter_set:
-            data_col_names += [VOTER_SET_COLUMN]
-
-        return data_col_names
-
     def to_csv(
         self,
         fpath: str | PathLike | Path | None = None,
@@ -1178,45 +1064,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         Raises:
             ProfileError: Cannot write a profile with no ballots to a csv.
-            ValueError: File path must be provided.
+            ValueError: The file path is empty or the profile contains Fraction weights.
         """
-        if fpath is not None and str(fpath) == "":
-            raise ValueError("File path must be provided.")
-
-        if len(self.ballots) == 0:
-            raise ProfileError("Cannot write a profile with no ballots to a csv.")
-
-        if self._matrix.voter_weight_data.has_fraction_weights:
-            raise ValueError(
-                "RankProfile CSV does not support rational weights. Convert a copied profile "
-                "to float first if a lossy export is acceptable."
-            )
-
-        candidate_mapping = {c: str(i) for i, c in enumerate(self.candidates)}
-
-        header = self.__to_rank_csv_header(candidate_mapping, include_voter_set)
-        data_col_names = self.__to_rank_csv_data_column_names(include_voter_set, candidate_mapping)
-        ballot_rows = [
-            self.__to_rank_csv_ballot_row(b, include_voter_set, candidate_mapping, weight_precision)
-            for b in self.ballots
-        ]
-        rows = header + [data_col_names] + ballot_rows
-
-        if fpath is None:
-            sio = io.StringIO(newline="")
-            writer = csv.writer(sio)
-            writer.writerows(rows)
-            return sio.getvalue()
-
-        with open(
-            str(fpath),
-            "w",
-            newline="",
-            encoding="utf-8",
-        ) as csvfile:
-            writer = csv.writer(csvfile)
-            writer.writerows(rows)
-        return None
+        return write_rank_csv(self, fpath, include_voter_set, weight_precision)
 
     @classmethod
     def from_csv(cls, fpath: str | PathLike | Path) -> Self:
@@ -1234,34 +1084,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             ProfileError: If the loaded ballots or candidates violate profile constraints.
 
         """
-        with open(str(fpath), "r") as file:
-            reader = csv.reader(file)
-            csv_data = list(reader)
-
-        _validate_rank_csv_format(csv_data)
-
-        (
-            inv_candidate_mapping,
-            max_ranking_length,
-            includes_voter_set,
-            break_indices,
-        ) = _parse_profile_data_from_rank_csv(csv_data)
-
-        ballots = [
-            _parse_ballot_from_rank_csv(
-                row,
-                includes_voter_set,
-                break_indices,
-                inv_candidate_mapping,
-            )
-            for row in csv_data[9:]
-        ]
-
-        return cls(
-            ballots=tuple(ballots),
-            candidates=tuple(inv_candidate_mapping.values()),
-            max_ranking_length=max_ranking_length,
-        )
+        ballots, candidates, max_ranking_length = read_rank_csv(fpath)
+        return cls(ballots=ballots, candidates=candidates, max_ranking_length=max_ranking_length)
 
     # Need the classmethod so that CleanedRankProfile returns a CleanedRankProfile instance
     @classmethod

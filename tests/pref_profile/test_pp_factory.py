@@ -353,3 +353,31 @@ def test_profiles_and_ballots_do_not_warn_without_include_zero_score():
         RankProfile(ballots=[RankBallot(ranking=["A"])])
         ScoreProfile(ballots=[ScoreBallot(scores={"A": 1, "B": 0})])
         Ballot(scores={"A": 1, "B": 0})
+
+
+def test_base_profile_requires_concrete_csv_format():
+    with pytest.raises(NotImplementedError):
+        PreferenceProfile().to_csv()
+
+    with pytest.raises(NotImplementedError):
+        PreferenceProfile.from_csv("profile.csv")
+
+
+@pytest.mark.parametrize(
+    "profile_type, ballot",
+    [
+        (RankProfile, RankBallot(ranking=[{"A"}])),
+        (ScoreProfile, ScoreBallot(scores={"A": 1})),
+    ],
+)
+def test_from_csv_constructs_requested_subclass(tmp_path, profile_type, ballot):
+    class DerivedProfile(profile_type):
+        pass
+
+    path = tmp_path / "profile.csv"
+    profile_type(ballots=[ballot]).to_csv(path)
+
+    restored = DerivedProfile.from_csv(path)
+
+    assert type(restored) is DerivedProfile
+    assert restored.ballots == (ballot,)
