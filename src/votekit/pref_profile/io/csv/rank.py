@@ -11,7 +11,7 @@ from votekit.types import Candidate
 
 from .common import (
     VALID_TYPE_MAP,
-    _ballot_suffix,
+    CsvCell,
     _candidate_cells,
     _column_names,
     _read_rows,
@@ -19,6 +19,7 @@ from .common import (
     _validate_csv_ballot_voter_set,
     _validate_csv_ballot_weight,
     _validate_export,
+    _weight_and_voter_cells,
     _write_rows,
 )
 
@@ -35,24 +36,30 @@ def write_rank_csv(
     weight_precision: int,
 ) -> str | None:
     """
-    Serialize a rank profile in VoteKit's v2 CSV format.
+    Encode a ranked profile in VoteKit's version 2 CSV format.
+
+    Candidate labels identify members of each tied set. An empty set marks a skipped position,
+    while blank cells pad the row to the declared maximum ranking length.
 
     Args:
-        profile (RankProfile): Profile to export.
-        fpath (str | PathLike | None): Destination file or None for string output.
-        include_voter_set (bool): Include sorted voter names after each weight.
-        weight_precision (int): Decimal places for floating-point weights.
+        profile (RankProfile): Profile whose ballots determine the row order.
+        fpath (str | PathLike | None): Destination for UTF-8 output or None for CSV text.
+        include_voter_set (bool): Append sorted voter names after the weight separators.
+        weight_precision (int): Decimal places used to round each ballot weight.
 
     Returns:
-        str | None: CSV text if no path was supplied, otherwise None.
+        str | None: CSV text when ``fpath`` is None, otherwise None.
 
     Raises:
         ProfileError: The profile has no ballots.
-        ValueError: The path is empty or the profile contains rational weights.
+        ValueError: The path is empty, the destination exists but is not a regular file, or the
+            profile stores weights as ``Fraction`` values.
     """
-    _validate_export(profile, fpath, "RankProfile")
-    candidate_mapping = {c: str(i) for i, c in enumerate(profile.candidates)}
-    rows: list[Sequence[object]] = [
+    _validate_export(profile, fpath)
+
+    candidate_mapping = {candidate: str(i) for i, candidate in enumerate(profile.candidates)}
+
+    rows: list[Sequence[CsvCell]] = [
         ["VoteKit RankProfile", "v2"],
         ["Candidates"],
         _candidate_cells(candidate_mapping),
@@ -65,12 +72,15 @@ def write_rank_csv(
     ]
 
     for ballot in profile.ballots:
-        cells: list[object] = [
-            {candidate_mapping[c] for c in position} if position != EMPTY_CANDIDATE_SET else "{}"
+        cells: list[CsvCell] = [
+            {candidate_mapping[candidate] for candidate in position}
+            if position != EMPTY_CANDIDATE_SET
+            else "{}"
             for position in ballot.ranking or ()
         ]
         cells.extend([""] * (profile.max_ranking_length - len(cells)))
-        cells.extend(_ballot_suffix(ballot, include_voter_set, weight_precision))
+        cells.extend(_weight_and_voter_cells(ballot, include_voter_set, weight_precision))
+
         rows.append(cells)
 
     return _write_rows(rows, fpath)
@@ -80,18 +90,23 @@ def read_rank_csv(
     fpath: str | PathLike,
 ) -> tuple[tuple[RankBallot, ...], tuple[Candidate, ...], int]:
     """
-    Read and validate the constructor inputs for a rank profile.
+    Decode a legacy or version 2 VoteKit CSV file for RankProfile construction.
+
+    The reader checks the file layout and builds ballots in row order. The profile constructor
+    checks constraints that depend on the collection of ballots.
 
     Args:
-        fpath (str | PathLike): VoteKit CSV file.
+        fpath (str | PathLike): Path to a UTF-8 VoteKit CSV file.
 
     Returns:
-        tuple: Ballots and declared candidates in file order, followed by maximum ranking length.
+        tuple: Ballots, declared candidates, and maximum ranking length. Candidate order follows
+            the header, including candidates absent from all ballots.
 
     Raises:
-        ValueError: The file does not follow the VoteKit rank CSV format.
+        ValueError: The file does not follow the VoteKit ranked CSV format.
     """
     csv_data = _read_rows(fpath)
+
     _validate_rank_csv_format(csv_data)
 
     (
@@ -118,16 +133,16 @@ def _parse_profile_data_from_rank_csv(
     csv_data: list[list[str]],
 ) -> tuple[dict[str, str] | dict[str, Candidate], int, bool, list[int]]:
     """
-    Parse the profile data from a PreferenceProfile csv.
+    Decode the candidate labels and ballot layout from a validated ranked CSV header.
 
     Args:
-        csv_data (list[list[str]]): Data from csv.
+        csv_data (list[list[str]]): CSV rows including the ballot column names.
 
     Returns:
-        tuple[dict[str, str] | dict[str, Candidate], int, bool, list[int]]:
-            inv_candidate_mapping, max_ranking_length,
-            includes_voter_set, break_indices
-            Candidates can be strings, integers, or mix of both.
+        tuple[dict[str, str] | dict[str, Candidate], int, bool, list[int]]: The candidate label
+            mapping, maximum ranking length, voter-set flag, and positions of the two separators
+            surrounding the weight column. Legacy labels map to strings. Version 2 preserves
+            integer and string names.
     """
     candidate_row = [c_tuple[1:-1].split(":") for c_tuple in csv_data[2]]
     csv_version = csv_data[0][1] if len(csv_data[0]) > 1 else None
@@ -160,18 +175,17 @@ def _parse_ballot_from_rank_csv(
     inv_candidate_mapping: dict[str, str] | dict[str, Candidate],
 ) -> RankBallot:
     """
-    Parse a ballot from a PreferenceProfile csv row.
+    Decode one validated ranked ballot row.
 
     Args:
-        ballot_row (list[str]): Row from the csv file containing ballot data.
-        includes_voter_set (bool): Whether or not the csv contains voter sets.
-        break_indices (list[int]): Where the columns of the csv change from one data type to
-            another.
-        inv_candidate_mapping (dict[str, str] | dict[str, Candidate]): The inverted candidate
-            mapping of prefix to the cand. Candidates can be strings, integers, or mix of both.
+        ballot_row (list[str]): Cells in the order declared by the ballot header.
+        includes_voter_set (bool): Whether cells after the second separator name voters.
+        break_indices (list[int]): Column indices of the two ``&`` separators around the weight.
+        inv_candidate_mapping (dict[str, str] | dict[str, Candidate]): Candidate names keyed by
+            their CSV labels, in declaration order.
 
     Returns:
-        RankBallot: Ballot formatted from row of csv.
+        RankBallot: Ranking with empty positions preserved and trailing padding removed.
     """
     ranking_start = 0
     ranking_end = break_indices[0]
@@ -179,13 +193,7 @@ def _parse_ballot_from_rank_csv(
     formatted_ranking = None
     voter_set = set()
 
-    try:
-        weight = float(ballot_row[break_indices[0] + 1])
-    except Exception:
-        raise RuntimeError(
-            f"Invalid weight format in ballot row: {ballot_row[break_indices[0] + 1]}. Weight "
-            "must be float."
-        )
+    weight = float(ballot_row[break_indices[0] + 1])
 
     ranking = ballot_row[ranking_start:ranking_end]
     temp_ranking = [cand_set.strip("{}").split(", ") for cand_set in ranking if cand_set != ""]
@@ -404,6 +412,9 @@ def _validate_rank_csv_ballot_header_row(
     )
 
     header_row = ballot_rows[0]
+    if header_row.count("&") != 2:
+        raise ValueError("The ballot column header must contain two & separators.")
+
     ranking_cols = [f"{RANKING_COLUMN_PREFIX}{i + 1}" for i in range(max_ranking_length)]
 
     if max_ranking_length > 0 and any(r_col not in header_row for r_col in ranking_cols):
@@ -421,7 +432,7 @@ def _validate_rank_csv_ballot_header_row(
             )
         )
 
-    if WEIGHT_COLUMN not in header_row:
+    if header_row[max_ranking_length : max_ranking_length + 3] != ["&", WEIGHT_COLUMN, "&"]:
         raise ValueError(
             (
                 "csv file is improperly formatted. Row 8 should include 'Weight' column. "
@@ -464,18 +475,14 @@ def _validate_rank_csv_ballot_ranking(
         "PreferenceProfile.to_csv()."
     )
 
-    break_idxs = [i for i, string in enumerate(ballot_row) if string == "&"]
-    if max_ranking_length == 0 and break_idxs[1] - break_idxs[0] > 1:
+    ranking_end = ballot_row.index("&")
+    if ranking_end != max_ranking_length:
         raise ValueError(
-            (
-                f"csv file is improperly formatted. Ballot in row {row_index} has rankings "
-                f"but it should not: {ballot_row[break_idxs[0] : break_idxs[1]]}. " + boiler_plate
-            )
+            f"Ballot in row {row_index} has {ranking_end} ranking columns, "
+            f"expected {max_ranking_length}."
         )
-    elif max_ranking_length == 0:
-        return
 
-    for ranking_set in ballot_row[: break_idxs[0]]:
+    for ranking_set in ballot_row[:ranking_end]:
         if ranking_set == "":
             continue
 
@@ -503,14 +510,17 @@ def _validate_rank_csv_ballot_ranking(
 
 def _validate_rank_csv_ballot_rows(csv_data: list[list[str]]):
     """
-    Validate that each ballot row is formatted correctly.
+    Check the ranked ballot columns and collect errors across ballot rows.
+
+    A malformed column header prevents interpretation of the rows that follow. Once the header
+    passes, validation reports the first error in each of up to ten invalid ballot rows. Row
+    numbers include the metadata and start at zero.
 
     Args:
-        csv_data (list[list[str]]): The full csv.
+        csv_data (list[list[str]]): All CSV rows, including the validated profile metadata.
 
     Raises:
-        ValueError: If a row of the csv is improperly formatted for VoteKit.
-
+        ValueError: The ballot column header or one or more ballot rows are malformed.
     """
     candidate_row = csv_data[2]
     max_ranking_row = csv_data[4]
@@ -530,7 +540,7 @@ def _validate_rank_csv_ballot_rows(csv_data: list[list[str]]):
     error_rows = []
     for i, ballot_row in enumerate(csv_data[DATA_START_ROW:]):
         try:
-            _validate_csv_ballot_row_break_idxs(ballot_row, i)
+            _validate_csv_ballot_row_break_idxs(ballot_row, i + DATA_START_ROW)
             _validate_rank_csv_ballot_ranking(
                 ballot_row, i + DATA_START_ROW, candidate_prefixes, max_ranking_length
             )
@@ -567,5 +577,10 @@ def _validate_rank_csv_format(csv_data: list[list[str]]):
     Raises:
         ValueError: If csv is improperly formatted for VoteKit.
     """
+    if len(csv_data) < DATA_START_ROW:
+        raise ValueError(
+            f"Incomplete RankProfile CSV header. Need {DATA_START_ROW} rows, got {len(csv_data)}."
+        )
+
     _validate_rank_csv_header(csv_data[:8])
     _validate_rank_csv_ballot_rows(csv_data)
