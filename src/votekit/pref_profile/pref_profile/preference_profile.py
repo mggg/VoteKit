@@ -102,8 +102,9 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         df (pd.DataFrame, optional): Input ballot dataframe. Defaults to an empty dataframe.
         candidates_cast (Sequence[Candidate], optional): Candidates cast for an empty base profile.
             Defaults to empty tuple. Concrete profiles compute this from their ballots or dataframe.
-        include_zero_score (bool, optional): Unused compatibility argument for empty base profiles.
-            Defaults to False.
+        include_zero_score (bool | None, optional): Deprecated as of VoteKit 3.6.0 and scheduled
+            for removal in VoteKit 3.7.0. It no longer does anything, and passing it emits a
+            DeprecationWarning. Defaults to None.
 
     Attributes:
         ballots (tuple[BallotT, ...]): Cached ballots in source order on concrete profiles.
@@ -128,6 +129,7 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         ProfileError: Total ballot weight exceeds 2**50.
         ProfileError: candidates must be unique.
         ProfileError: candidates must not have names matching ranking columns.
+        DeprecationWarning: ``include_zero_score`` is passed.
 
     """
 
@@ -153,7 +155,7 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         candidates: Sequence[Candidate] = tuple(),
         max_ranking_length: int | None = None,
         candidates_cast: Sequence[Candidate] = tuple(),
-        include_zero_score: bool = False,
+        include_zero_score: bool | None = None,
     ) -> PreferenceProfile[None, Ballot]: ...
 
     @overload
@@ -163,7 +165,7 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         ballots: Sequence[RankBallot],
         candidates: Sequence[Candidate] = tuple(),
         max_ranking_length: int | None = None,
-        include_zero_score: None = None,
+        include_zero_score: bool | None = None,
     ) -> RankProfile | PreferenceProfile[None, Ballot]: ...
 
     @overload
@@ -213,8 +215,17 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         candidates: Sequence[Candidate] = tuple(),
         max_ranking_length: int | None = None,
         df: pd.DataFrame = pd.DataFrame(),
-        include_zero_score: bool = False,
+        include_zero_score: bool | None = None,
     ):
+        if include_zero_score is not None:
+            warnings.warn(
+                "include_zero_score is deprecated as of VoteKit 3.6.0 and will be removed in "
+                "VoteKit 3.7.0. It no longer does anything: ScoreBallot always keeps explicit zero "
+                "scores, and a ballot read from a ScoreProfile has a score for every candidate, "
+                "including zeros.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         self._matrix = None
         self.candidates_cast = _normalize_unique_candidates(
             candidates_cast, f"{type(self).__name__}.candidates_cast"

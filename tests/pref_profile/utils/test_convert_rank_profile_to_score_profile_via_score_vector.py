@@ -167,7 +167,7 @@ def test_rank_to_score_preserves_repeated_candidate_last_position_and_fraction_l
     converted = convert_rank_profile_to_score_profile_via_score_vector(profile, [2, 1])
 
     assert converted.ballots == (
-        ScoreBallot(scores={"A": 1}, weight=float(Fraction(1, 3)), voter_set={"v"}),
+        ScoreBallot(scores={"A": 1, "unused": 0}, weight=float(Fraction(1, 3)), voter_set={"v"}),
     )
 
     labels = converted._matrix.voter_weight_data.ballot_index

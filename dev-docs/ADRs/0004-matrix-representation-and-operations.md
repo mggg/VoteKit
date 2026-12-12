@@ -26,17 +26,19 @@ interpretation of ranking rows. Integer storage width is an implementation choic
 checked bounds.
 
 Score storage in Rust uses float64, accepting other numeric dtypes only when conversion preserves
-their values. Scores remain nonnegative, with canonicalized zeros, NaN for missing entries, and
-support for positive infinity. Infinity is retained for compatibility with the existing constructor
-and its tests; rejecting it would be a separate behavior change. Conversion preserves these meanings
-without retaining NaN payload bits or original pandas dtypes. Weights follow the separate contract
-in [ADR 0005](0005-profile-numeric-contracts.md).
+their values. Scores remain nonnegative, with canonicalized zeros and support for positive
+infinity. NaN is rejected; an unscored candidate is stored as 0, the same as an explicit zero.
+Infinity is retained for compatibility with the existing constructor and its tests; rejecting it
+would be a separate behavior change. Conversion preserves these meanings without retaining original
+pandas dtypes. Weights follow the separate contract in
+[ADR 0005](0005-profile-numeric-contracts.md).
 
 Although stored column order may differ from declared candidate order, `get_scores`, score bounds,
-and score totals interpret rows within the declared universe and order. Every score column and 
-candidate set from rankings must be a declared candidate. Unused table entries may contain
-undeclared candidates, since no ranking decodes them. Internal indexing preserves the identity of
-string and non-boolean integer labels.
+and score totals interpret rows within the declared universe and order. Every score column and
+candidate set from rankings must be a declared candidate, and every score candidate must have a
+score column, so a score matrix's columns and candidates hold the same candidates. Unused
+candidate-set table entries may contain undeclared candidates, since no ranking decodes them.
+Internal indexing preserves the identity of string and non-boolean integer labels.
 
 Grouping, concatenation, weight replacement, and built-in storage transformations belong to the
 matrix classes. Shared ballot data owns weight validation, voter unions, and row alignment.

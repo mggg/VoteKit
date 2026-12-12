@@ -23,7 +23,6 @@ def remove_cand_score_ballot(
         if ballot.scores is not None
         else None
     )
-
     new_ballot = ScoreBallot(
         scores=scores if scores != dict() else None,
         weight=float(ballot.weight),

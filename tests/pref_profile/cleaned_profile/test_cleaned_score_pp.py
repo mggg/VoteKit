@@ -29,7 +29,7 @@ clean_1 = CleanedScoreProfile(
 )
 
 clean_2 = CleanedScoreProfile(
-    ballots=[b for b in clean_1.ballots if b.scores],
+    ballots=[b for b in clean_1.ballots if any((b.scores or {}).values())],
     parent_profile=clean_1,
     no_scores_altr_idxs={1},
     unaltr_idxs={0},

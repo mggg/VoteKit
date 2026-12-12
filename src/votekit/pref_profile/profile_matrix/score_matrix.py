@@ -34,19 +34,22 @@ class ScoreMatrix:
     Args:
         voter_weight_data (_ProfileVoterWeightData): Shared data with one entry per ballot.
         scores (NDArray): Two-dimensional floating-point array with one row per ballot and
-            one column per score column. NaN means unscored. Empty dimensions are supported;
-            negative scores are rejected. Positive infinity is retained.
+            one column per score column. An unscored candidate is treated as scored 0. Empty
+            dimensions are supported; negative and NaN scores are rejected. Positive infinity is
+            retained.
         score_columns (tuple[Candidate, ...]): Unique candidate name for each score column,
             in array order. Weight and Voter Set are reserved and cannot be score columns.
-        candidates (tuple[Candidate, ...]): Profile candidate universe, which may include
-            candidates without score columns. It contains every score column regardless of scores.
+        candidates (tuple[Candidate, ...]): Profile candidate universe. Every candidate has a score
+            column, so ``candidates`` and ``score_columns`` hold the same candidates, possibly in a
+            different order.
     """
 
     voter_weight_data: ProfileVoterWeightData
     scores: NDArray
     score_columns: tuple[Candidate, ...]
     candidates: tuple[Candidate, ...]
-    _declared_score_columns: tuple[tuple[Candidate, int], ...] = field(init=False, repr=False)
+    # each candidate's score column index, in candidate order
+    _candidate_columns: dict[Candidate, int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """
@@ -54,7 +57,7 @@ class ScoreMatrix:
 
         Raises:
             TypeError: Scores are not an array or column names have unsupported types.
-            ValueError: Scores are negative, or the dtype, dimensions, or column mappings
+            ValueError: Scores are negative or NaN, or the dtype, dimensions, or column mappings
                 are invalid.
         """
         self._validate_score_array()
@@ -68,15 +71,12 @@ class ScoreMatrix:
         object.__setattr__(self, "score_columns", tuple(self.score_columns))
         object.__setattr__(self, "candidates", tuple(self.candidates))
 
-        column_positions = {
-            candidate: column for column, candidate in enumerate(self.score_columns)
-        }
-        declared_columns = tuple(
-            (candidate, column_positions[candidate])
-            for candidate in self.candidates
-            if candidate in column_positions
+        column_idxs = {candidate: idx for idx, candidate in enumerate(self.score_columns)}
+        object.__setattr__(
+            self,
+            "_candidate_columns",
+            {candidate: column_idxs[candidate] for candidate in self.candidates},
         )
-        object.__setattr__(self, "_declared_score_columns", declared_columns)
 
     def _validate_score_array(self) -> None:
         """
@@ -85,7 +85,7 @@ class ScoreMatrix:
         Raises:
             TypeError: Scores are not a NumPy array.
             ValueError: Scores are not a two-dimensional floating-point array or row/column counts
-                disagree with the shared data or score labels, or a score is negative.
+                disagree with the shared data or score labels, or a score is negative or NaN.
         """
         if not isinstance(self.scores, np.ndarray):
             raise TypeError(f"scores must be a numpy array, not {type(self.scores)}.")
@@ -109,15 +109,17 @@ class ScoreMatrix:
 
         if np.any(self.scores < 0):
             raise ValueError("Scores must be non-negative.")
+        if np.isnan(self.scores).any():
+            raise ValueError("Scores cannot be NaN. Use 0 for an unscored candidate.")
 
     def _validate_score_columns(self) -> None:
         """
-        Check score column names and that every score column is a declared candidate.
+        Check score column names and that the score columns are exactly the candidates.
 
         Raises:
             TypeError: A column name is not a string or non-boolean integer.
-            ValueError: Column names are repeated or reserved, or a score column is not in
-                ``candidates``.
+            ValueError: Column names are repeated or reserved, a score column is not in
+                ``candidates``, or a candidate has no score column.
         """
         if any(
             not isinstance(candidate, (str, int)) or isinstance(candidate, bool)
@@ -129,9 +131,15 @@ class ScoreMatrix:
         if set(self.score_columns).intersection((WEIGHT_COLUMN, VOTER_SET_COLUMN)):
             raise ValueError("Score columns cannot use reserved weight or voter-set column names.")
 
-        undeclared_columns = set(self.score_columns) - set(self.candidates)
-        if undeclared_columns:
+        if set(self.score_columns) - set(self.candidates):
             raise ValueError("Scores contain candidates outside the declared candidates.")
+        missing_columns = [
+            candidate for candidate in self.candidates if candidate not in set(self.score_columns)
+        ]
+        if missing_columns:
+            raise ValueError(
+                f"Every candidate must have a score column. Missing columns: {missing_columns}."
+            )
 
     @classmethod
     def from_df(cls, df: pd.DataFrame, candidates: Sequence[Candidate]) -> Self:
@@ -140,7 +148,8 @@ class ScoreMatrix:
 
         Args:
             df (pd.DataFrame): Profile dataframe with Weight and Voter Set columns. All remaining
-                columns are candidate scores convertible to float64; NaN means unscored.
+                columns are candidate scores convertible to float64. NaN cells, which earlier
+                versions used for unscored candidates, are read as 0.
             candidates (Sequence[Candidate]): Profile candidate universe in declared order.
                 Candidate names and dataframe labels must already be normalized.
 
@@ -158,9 +167,11 @@ class ScoreMatrix:
             col for col in df.columns if col not in (WEIGHT_COLUMN, VOTER_SET_COLUMN)
         )
 
+        scores = df[list(score_columns)].to_numpy(dtype=float)
+
         return cls(
             voter_weight_data=ProfileVoterWeightData.from_df(df),
-            scores=df[list(score_columns)].to_numpy(dtype=float),
+            scores=np.where(np.isnan(scores), 0.0, scores),
             score_columns=score_columns,
             candidates=tuple(candidates),
         )
@@ -215,14 +226,14 @@ class ScoreMatrix:
 
     def get_scores(self, row: int) -> dict[Candidate, float]:
         """
-        Decode one ballot's scores in declared candidate order, retaining explicit zeros.
+        Decode one ballot's scores in candidate order.
 
         Args:
             row (int): Positional row index, with negative indices counted from the end.
 
         Returns:
-            dict[Candidate, float]: Fresh dictionary excluding NaNs. An empty dictionary means
-                the row has no scores for candidates.
+            dict[Candidate, float]: Fresh dictionary with a score for every score column,
+                including zeros.
 
         Raises:
             IndexError: The row is outside the matrix.
@@ -230,40 +241,35 @@ class ScoreMatrix:
         scores = self.scores[row]
         return {
             candidate: float(scores[column])
-            for candidate, column in self._declared_score_columns
-            if not np.isnan(scores[column])
+            for candidate, column in self._candidate_columns.items()
         }
 
     def score_bounds_by_ballot(self) -> tuple[NDArray, NDArray]:
         """
-        Find each ballot's minimum and maximum scores among declared candidates.
+        Find each ballot's minimum and maximum scores among candidates.
 
         Returns:
             tuple[NDArray, NDArray]: Independent minimum and maximum arrays in source row order,
-                preserving the score dtype. Both bounds are NaN for an entirely unscored row.
-                Explicit zero scores and scores on zero-weight rows are included.
+                preserving the score dtype. Both bounds are zero for a row with all zero scores or
+                with no score columns. Zero scores and scores on zero-weight rows are included.
         """
-        columns = [column for _, column in self._declared_score_columns]
-        scores = self.scores[:, columns]
+        if len(self.score_columns) == 0:
+            return (
+                np.zeros(len(self), dtype=self.scores.dtype),
+                np.zeros(len(self), dtype=self.scores.dtype),
+            )
 
-        return (
-            np.fmin.reduce(scores, axis=1, initial=np.nan, out=...),
-            np.fmax.reduce(scores, axis=1, initial=np.nan, out=...),
-        )
+        return self.scores.min(axis=1), self.scores.max(axis=1)
 
     def sum_scores_by_ballot(self) -> NDArray[np.float64]:
         """
-        Sum each ballot's declared scores without applying ballot weights.
+        Sum each ballot's scores without applying ballot weights.
 
         Returns:
             NDArray[np.float64]: Independent totals in source row order, computed with NumPy's
-                float64 reduction over declared candidate columns. Missing scores contribute zero;
-                entirely unscored rows total zero.
+                float64 reduction over every score column.
         """
-        columns = [column for _, column in self._declared_score_columns]
-        return np.array(
-            np.nansum(self.scores[:, columns], axis=1, dtype=np.float64), dtype=np.float64
-        )
+        return np.array(np.sum(self.scores, axis=1, dtype=np.float64), dtype=np.float64)
 
     def get_candidates_cast(self) -> frozenset[Candidate]:
         """
@@ -275,10 +281,10 @@ class ScoreMatrix:
 
     def _group_score_rows(self) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
         """
-        Identify equal scores in first-appearance order, treating all NaNs as unscored.
+        Identify equal scores in first-appearance order.
 
-        Zero and unscored entries remain distinct. Constructor normalization already makes
-        signed zeros equal. Comparison keys do not alter the stored scores.
+        Constructor normalization already makes signed zeros equal. Comparison keys do not alter
+        the stored scores.
 
         Returns:
             tuple[NDArray[np.intp], NDArray[np.intp]]: Representative source rows and one
@@ -297,7 +303,6 @@ class ScoreMatrix:
                 _, rows[:, column] = np.unique(self.scores[:, column], return_inverse=True)
         else:
             rows = np.array(self.scores, copy=True, order="C")
-            rows[np.isnan(rows)] = np.nan
 
         row_dtype = np.dtype((np.void, rows.dtype.itemsize * len(self.score_columns)))
         row_keys = rows.view(row_dtype).reshape(-1)
@@ -438,11 +443,11 @@ class ScoreMatrix:
 
     def where(self, scores: NDArray) -> NDArray[np.intp]:
         """
-        Find the rows holding exactly the given scores, with NaN matching NaN.
+        Find the rows holding exactly the given scores.
 
         Args:
-            scores (NDArray): One score per score column, in score-column order, with NaN for
-                unscored, as in a row of ``scores``.
+            scores (NDArray): One score per score column, in score-column order, as in a row of
+                ``scores``.
 
         Returns:
             NDArray[np.intp]: Row index of each matching row, in row order. Empty if no row
@@ -458,8 +463,7 @@ class ScoreMatrix:
                 f" received shape {scores.shape}."
             )
 
-        matches = (self.scores == scores) | (np.isnan(self.scores) & np.isnan(scores))
-        return np.flatnonzero(np.all(matches, axis=1))
+        return np.flatnonzero(np.all(self.scores == scores, axis=1))
 
 
 def _concatenate_score_matrices(
@@ -470,14 +474,13 @@ def _concatenate_score_matrices(
     """
     Concatenate score rows, aligning columns to the score column order.
 
-    The output columns are ``score_column_order``, with NaN (unscored) where a matrix lacks a
-    column.
+    The output columns are ``score_column_order``, with 0 where a matrix lacks a column.
 
     Args:
         matrices (Sequence[ScoreMatrix]): Nonempty sequence of matrices in source row order.
         candidates (tuple[Candidate, ...]): Candidate universe of the output matrix.
-        score_column_order (tuple[Candidate, ...]): Output score column order. Must include every
-            score column of ``matrices``, and every entry must be in ``candidates``.
+        score_column_order (tuple[Candidate, ...]): Output score column order. Must contain exactly
+            the candidates in ``candidates`` and every score column of ``matrices``.
 
     Returns:
         ScoreMatrix: Owned combined arrays with reset labels.
@@ -486,7 +489,7 @@ def _concatenate_score_matrices(
     column_positions = {
         score_column: col_idx for col_idx, score_column in enumerate(score_column_order)
     }
-    scores = np.full((len(data), len(column_positions)), np.nan)
+    scores = np.zeros((len(data), len(column_positions)))
 
     offset = 0
     for matrix in matrices:

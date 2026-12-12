@@ -17,7 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   VoteKit 3.5.0.
 - Cumulative generators now construct score matrices directly from batched multinomial samples,
   avoiding per-voter ballots and intermediate profile addition. Profiles retain the full
-  configured candidate universe; candidates receiving no points remain unscored.
+  configured candidate universe; candidates receiving no points are scored 0.
 - Cambridge generators now encode historical ballot types once and construct profiles directly
   from candidate-ID matrices. Short ballots retain their historical lengths, and candidate
   metadata follows configuration order.
@@ -33,16 +33,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   zero-support candidates. Each ballot samples its positive-support ranking first, then appends an
   independent uniform permutation of the zero-support candidates before grouping. Each bloc must
   still have positive total support.
+- A ballot read from a `ScoreProfile` now has a score for every candidate, with 0 for a candidate
+  the voter did not score. So, a ballot with
+  scores `{"A": 1}` in a profile with candidates A, B, and C now reads back as
+  `{"A": 1, "B": 0, "C": 0}`. VoteKit 3.5.0 omitted zero and unscored candidates.
+- A score dataframe passed to `ScoreProfile` can no longer have a score column that is not in
+  `candidates`. VoteKit 3.5.0 kept such a column when it had no positive score on a
+  positive-weight ballot; it now raises a `ValueError`. Every candidate must still have a score
+  column, as before.
+- `include_zero_score` is deprecated on `Ballot`, `ScoreBallot`, `PreferenceProfile`, and
+  `RankProfile`. It no longer does anything, emits a `DeprecationWarning` when passed, and will be
+  removed in VoteKit 3.7.0.
 
 ## Fixed
 
-- `ScoreBallot` now preserves explicit zero scores by default, including through the `Ballot`
-  factory. Pass `include_zero_score=False` to omit them. Profile ballot access, CSV round trips,
-  candidate removal, and ballot dictionaries preserve retained zero scores as distinct from
-  unscored candidates. Closes #415.
-- Score-profile CSV exports use blank cells for unscored candidates. Numeric zeros in existing
-  CSV files are now retained as explicit scores; zeros written as placeholders by older exports
-  cannot be distinguished from intentional scores.
+- `ScoreBallot` now always keeps explicit zero scores, including through the `Ballot` factory.
+  Closes #415.
+- Score-profile CSV exports write 0 for a candidate scored 0. Blank cells in existing CSV files
+  are read as 0.
 - Shared within-slate weighted sampling now uses log arrival times to avoid underflow bias for
   small supports.
 - Slate generators now uniformly shuffle zero-support candidates at the end of each slate's

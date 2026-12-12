@@ -67,18 +67,18 @@ def test_pp_df_head_scores():
     data = {
         "A": [
             1,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
         ],
         "B": [
             2,
-            np.nan,
-            np.nan,
-            np.nan,
+            0.0,
+            0.0,
+            0.0,
         ],
-        "D": [np.nan, 2, np.nan, np.nan],
-        "E": [np.nan, 1, np.nan, np.nan],
+        "D": [0.0, 2, 0.0, 0.0],
+        "E": [0.0, 1, 0.0, 0.0],
         "Voter Set": [set(), {"Chris"}, set(), set()],
         "Weight": [2.0, 1.0, 1.0, 0.0],
         "Percent": [

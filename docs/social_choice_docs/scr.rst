@@ -268,7 +268,7 @@ positive-support candidates within their own slate's ordering, with a uniformly 
 for each ballot. Their final positions still follow the sampled slate sequence; they need not
 appear after every positive-support candidate from other slates. A short Cambridge ballot can
 omit them if it has too few positions for their slate. Name-Cumulative instead assigns no points
-to zero-support candidates and leaves them unscored in the returned profile.
+to zero-support candidates, so they are scored 0 in the returned profile.
 
 Name-Plackett-Luce
 ~~~~~~~~~~~~~~~~~~
@@ -325,8 +325,8 @@ With :math:`m` candidates and :math:`K` points per voter, the resulting score ve
 
 Each score counts how many points the candidate receives, so a voter can assign several points to
 the same candidate and the scores total :math:`K`. VoteKit uses ``total_points`` to set this
-total, defaulting to the number of candidates. Candidates receiving no points are left unscored in
-the returned profile.
+total, defaulting to the number of candidates. Candidates receiving no points are scored 0 in the
+returned profile.
 
 An equivalent construction first allocates the :math:`K` points among slates using a multinomial
 draw with probabilities :math:`\pi_{AB}`. Within each slate, it allocates those points among

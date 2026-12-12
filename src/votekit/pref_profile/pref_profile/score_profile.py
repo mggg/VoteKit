@@ -81,7 +81,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
     """
     Store scored ballots with nonnegative scores and matrix-owned storage.
 
-    NaN denotes an unscored candidate; explicit zeros remain scored entries. Candidates contains
+    Unscored candidates receives a score of zero, the same as candidates given a score of zero.
+    So that a ballot read from the profile has a score for every candidate. Candidates contains
     every candidate on a ballot regardless of weight or score, but candidates_cast contains only
     candidates with positive scores on positive-weight ballots.
 
@@ -191,7 +192,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             if ballot.weight > 0 and c not in candidates_cast:
                 candidates_cast.append(c)
             if c not in score_ballot_data:
-                score_ballot_data[c] = [np.nan] * num_ballots
+                score_ballot_data[c] = [0.0] * num_ballots
             score_ballot_data[c][idx] = score
 
     def __update_score_ballot_data_attrs(
@@ -243,7 +244,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Returns:
             tuple[int, dict[str | int, list]]: Ballot count and allocated column lists.
-                Declared candidate columns begin with NaN for unscored entries.
+                Declared candidate columns begin with 0 for unscored entries.
         """
         num_ballots = len(ballots)
 
@@ -253,7 +254,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         }
 
         if self.candidates != tuple():
-            score_ballot_data.update({cand: [np.nan] * num_ballots for cand in self.candidates})
+            score_ballot_data.update({cand: [0.0] * num_ballots for cand in self.candidates})
 
         return num_ballots, score_ballot_data
 
@@ -289,7 +290,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         if self.candidates == tuple():
             remaining_cands = set(candidates_cast) - set(df.columns)
-            empty_df_cols = np.full((len(df), len(remaining_cands)), np.nan)
+            empty_df_cols = np.zeros((len(df), len(remaining_cands)))
             df[list(remaining_cands)] = empty_df_cols
             col_order = (
                 list(sort_candidates_pseudo_lexicographically(seen_candidates)) + temp_col_order
@@ -451,7 +452,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Returns:
             ScoreBallot: Ballot with the stored weight and voters, including zero-weight rows.
-                Explicit zero scores are retained; missing scores are omitted.
+                The ballot has a score for every candidate, including zeros.
 
         Raises:
             IndexError: The row is outside the profile.
@@ -520,8 +521,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         Apply a function to each ballot's scores in the profile with some probability.
 
         ``row_transform_fn`` is called as ``row_transform_fn(row, rng)``. ``row`` is the ballot's
-        scores given as a 1D float array, one score per score column of ``to_df()``, with NaN
-        meaning unscored. ``rng`` is the random noise generator made from this call's ``rng``. A
+        scores given as a 1D float array, one score per score column of ``to_df()``, with 0 for
+        unscored candidates. ``rng`` is the random noise generator made from this call's ``rng``. A
         deterministic function still accepts ``rng`` but ignores it. To pass extra arguments to
         ``row_transform_fn``, curry them first.
 
@@ -806,12 +807,10 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Args:
             row (pd.Series): A row of ``to_df()``, or any mapping from the score columns to
-                scores, with NaN for unscored. Other entries, such as Weight and Voter Set, are
-                ignored.
+                scores. Other entries, such as Weight and Voter Set, are ignored.
 
         Returns:
             pd.Index: Ballot Index of each ballot with exactly these scores, in profile order.
-                NaN matches NaN.
 
         Raises:
             KeyError: ``row`` lacks one of the profile's score columns.
@@ -829,7 +828,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Declared candidates and score-column order are preserved. Ballot indices reset to a
         default index. Fraction sums remain exact; float sums use NumPy accumulation.
-        Unscored entries compare equally but remain distinct from explicit zero scores.
+        An unscored candidate is treated as scored 0, so ``{A: 1}`` and ``{A: 1, B: 0}`` are
+        grouped together.
 
         Returns:
             ScoreProfile: New profile with one ballot per distinct score row.
@@ -898,17 +898,17 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
     def __to_score_csv_score_list(self, score_ballot: ScoreBallot) -> list[float | str]:
         """
-        Create CSV score cells, leaving missing scores blank and retaining explicit zeros.
+        Create CSV score cells in declared candidate order.
 
         Args:
             score_ballot (ScoreBallot): Ballot to export.
 
         Returns:
-            list[float | str]: Score cells in declared candidate order, with blanks for missing
-                scores.
+            list[float | str]: Score cells in declared candidate order; each candidate has a
+                positive score or 0.
         """
         if score_ballot.scores is not None:
-            return [score_ballot.scores.get(c, "") for c in self.candidates]
+            return [score_ballot.scores[c] for c in self.candidates]
 
         return [""] * len(self.candidates)
 
@@ -1032,9 +1032,7 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         """
         Load a score profile from the CSV format produced by ``to_csv``.
 
-        Blank score cells are unscored; numeric zeros are retained as explicit scores. Older
-        exports used zeros for missing scores, so their original missing entries cannot be
-        recovered from the file.
+        Blank score cells are read as 0, the same as numeric zeros.
 
         Args:
             fpath (str | PathLike | Path): Path to csv.
