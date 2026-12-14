@@ -1,0 +1,104 @@
+{
+  "experiment_name": "sweep_run",
+  "created": "2026-12-07T09:24:14",
+  "votekit_version": "3.5.0",
+  "numpy_version": "2.5.4",
+  "rng_type": "int",
+  "root_entropy": 952763741,
+  "n_iterations": 10,
+  "resample_alphas": true,
+  "save_settings": {
+    "profile_format": "csv",
+    "zip_profiles": true,
+    "overwrite": true
+  },
+  "config_param_grid": [
+    {
+      "cohesion_mapping": [
+        {
+          "HIS": {
+            "HIS": 0.8,
+            "AAPI": 0.05,
+            "WAIO": 0.1,
+            "BLK": 0.05
+          },
+          "AAPI": {
+            "HIS": 0.03,
+            "AAPI": 0.8,
+            "WAIO": 0.15,
+            "BLK": 0.02
+          },
+          "WAIO": {
+            "HIS": 0.05,
+            "AAPI": 0.1,
+            "WAIO": 0.8,
+            "BLK": 0.05
+          },
+          "BLK": {
+            "HIS": 0.1,
+            "AAPI": 0.05,
+            "WAIO": 0.05,
+            "BLK": 0.8
+          }
+        },
+        {
+          "HIS": {
+            "HIS": 0.8,
+            "AAPI": 0.05,
+            "WAIO": 0.1,
+            "BLK": 0.05
+          },
+          "AAPI": {
+            "HIS": 0.03,
+            "AAPI": 0.8,
+            "WAIO": 0.15,
+            "BLK": 0.02
+          },
+          "WAIO": {
+            "HIS": 0.05,
+            "AAPI": 0.1,
+            "WAIO": 0.7,
+            "BLK": 0.15
+          },
+          "BLK": {
+            "HIS": 0.1,
+            "AAPI": 0.05,
+            "WAIO": 0.05,
+            "BLK": 0.8
+          }
+        }
+      ]
+    }
+  ],
+  "generators": [
+    {
+      "generator": "gen_00_slate_pl",
+      "function": "slate_pl_profile_generator",
+      "fixed_args": {},
+      "family": "bloc_slate",
+      "profile_type": "RankProfile"
+    },
+    {
+      "generator": "gen_01_slate_bt",
+      "function": "slate_bt_profile_generator",
+      "fixed_args": {},
+      "family": "bloc_slate",
+      "profile_type": "RankProfile"
+    }
+  ],
+  "election_methods": [
+    "FastSTV",
+    "BlockPlurality"
+  ],
+  "election_param_grid": [
+    {
+      "n_seats": [
+        3
+      ],
+      "tiebreak": [
+        "random"
+      ]
+    }
+  ],
+  "election_param_grid_per_method": {}
+}
