@@ -277,25 +277,61 @@ class RankMatrix:
                 key=lambda col: int(col.removeprefix(RANKING_COLUMN_PREFIX)),
             )
         )
-        cells = df[list(ranking_columns)].to_numpy()
+        return cls.from_array(
+            df[list(ranking_columns)].to_numpy(),
+            voter_weight_data=ProfileVoterWeightData.from_df(df),
+            ranking_columns=ranking_columns,
+            candidates=candidates,
+        )
 
+    @classmethod
+    def from_array(
+        cls,
+        cand_set_array: NDArray[np.object_],
+        *,
+        voter_weight_data: ProfileVoterWeightData,
+        ranking_columns: Sequence[str],
+        candidates: Sequence[Candidate],
+    ) -> Self:
+        """
+        Encode a two-dimensional array of candidate sets as ranking IDs.
+
+        Real IDs are assigned in order of first appearance, scanning ballots top to bottom and
+        ranking positions left to right.
+
+        Args:
+            cand_set_array (NDArray[np.object_]): Two-dimensional array of frozenset candidate
+                names, one row per ballot and one column per ranking position. Tilde sets pad the
+                end of a ranking. Names must already be normalized.
+            voter_weight_data (ProfileVoterWeightData): Shared data with one entry per ballot.
+            ranking_columns (Sequence[str]): Ranking_i labels, one per column of the array.
+            candidates (Sequence[Candidate]): Profile candidate universe in declared order.
+
+        Returns:
+            Self: Matrix with an owned ranking array and dense candidate-set lookup table.
+
+        Raises:
+            TypeError: Array cells are unhashable or candidate sets contain unsupported types.
+            ValueError: The array is not two-dimensional, or ranking labels, candidate sets, or
+                sentinel placement are invalid, as checked by the constructor.
+        """
         cand_set_to_id: dict[frozenset[Candidate], int] = {
             EMPTY_CANDIDATE_SET: EMPTY_SET_ID,
             END_OF_RANKING_SET: END_OF_RANKING_ID,
         }
-        for cand_set in cells.ravel():
+        for cand_set in cand_set_array.ravel():
             if cand_set not in cand_set_to_id:
                 cand_set_to_id[cand_set] = len(cand_set_to_id) + EMPTY_SET_ID
 
-        rankings = np.vectorize(cand_set_to_id.__getitem__, otypes=[int])(cells).reshape(
-            cells.shape
+        rankings = np.vectorize(cand_set_to_id.__getitem__, otypes=[int])(cand_set_array).reshape(
+            cand_set_array.shape
         )
 
         return cls(
-            voter_weight_data=ProfileVoterWeightData.from_df(df),
+            voter_weight_data=voter_weight_data,
             rankings=rankings,
-            cand_sets=tuple(cand_set_to_id),  # insertion order is ID order
-            ranking_columns=ranking_columns,
+            cand_sets=tuple(cand_set_to_id),
+            ranking_columns=tuple(ranking_columns),
             candidates=tuple(candidates),
         )
 
@@ -402,6 +438,26 @@ class RankMatrix:
             if set_id != END_OF_RANKING_ID
         )
 
+    def get_ranking_array(self, rows: NDArray[np.intp] | None = None) -> NDArray[np.object_]:
+        """
+        Decode rankings into an array of candidate sets.
+
+        Includes trailing tilde padding and preserves empty ranking positions.
+
+        Args:
+            rows (NDArray[np.intp], optional): Rows to decode, repeats allowed. Defaults to None,
+                which decodes every row.
+
+        Returns:
+            NDArray[np.object_]: One row of frozensets per decoded ballot, one column per ranking
+                position.
+        """
+        lookup = np.empty(len(self.cand_sets), dtype=object)
+        lookup[:] = self.cand_sets
+        rankings = self.rankings if rows is None else self.rankings[rows]
+
+        return lookup[rankings - EMPTY_SET_ID]
+
     def max_candidates_ranked(self) -> int:
         """
         Count the largest number of distinct candidates ranked on any stored ballot.
@@ -439,6 +495,21 @@ class RankMatrix:
             axis=1,
             arr=self.rankings,
         )
+
+    def ballot_lengths(self) -> np.ndarray:
+        """
+        Count the number of ranking positions for each ballot, including empty sets.
+
+        Example:
+            [-2, -1, -1, -1] has a ballot length of 1, but [-1, -1, -1, -1] has a length of zero.
+            (-2 means empty set, -1 means tilde padding.)
+
+        Returns:
+            Array of ballot lengths up to the num_ranking_positions.
+
+        """
+        rank_positions = self.rankings != END_OF_RANKING_ID
+        return rank_positions.sum(axis=1)
 
     def to_df(self, *, rows: NDArray[np.intp] | None = None) -> pd.DataFrame:
         """
@@ -587,6 +658,153 @@ class RankMatrix:
 
         return matrix
 
+    def _apply_bin_mask(
+        self,
+        bin_mask: NDArray[np.intp],
+        *,
+        split_voters: bool = True,
+        rng_func: np.random.Generator | None = None,
+    ) -> tuple[RankMatrix, RankMatrix]:
+        """
+        Masks each row's weight based on the bin mask, returning the selected and unselected rows.
+
+        The selected matrix has a row for each row with a positive weight in the bin_mask. The
+        unselected matrix has a row for each row with weight leftover and keeps rows of weight 0.
+        Each row repeats its source row's ranking and keeps its source index label. A selection of
+        validated rows remains valid, so construction is bypassed.
+
+        Args:
+            bin_mask (NDArray[np.intp]): Non-negative integer weight to mask out of each row, capped
+                at the row's weight.
+            split_voters (bool, optional): Whether to split a row's voters between the parts, one
+                voter per unit of weight, rather than share them. Defaults to True.
+            rng_func (np.random.Generator | None, optional): Generator for choosing the selected
+                voters. Defaults to None, which selects the first voters in sorted order.
+
+        Returns:
+            tuple[RankMatrix, RankMatrix]: The selected rows and the unselected rows.
+
+        Raises:
+            TypeError: bin_mask is not an integer array.
+            ValueError: bin_mask does not have one entry per row or has a negative entry, or a
+                split row's voter set does not have one voter per unit of weight.
+        """
+        selected_data, selected_rows, unselected_data, unselected_rows = (
+            self.voter_weight_data._apply_bin_mask(
+                bin_mask, split_voters=split_voters, rng_func=rng_func
+            )
+        )
+
+        selected_rankings = self.rankings[selected_rows]
+        selected_rankings.setflags(write=False)
+        selected_matrix = shallow_copy(self)
+        object.__setattr__(selected_matrix, "voter_weight_data", selected_data)
+        object.__setattr__(selected_matrix, "rankings", selected_rankings)
+
+        unselected_rankings = self.rankings[unselected_rows]
+        unselected_rankings.setflags(write=False)
+        unselected_matrix = shallow_copy(self)
+        object.__setattr__(unselected_matrix, "voter_weight_data", unselected_data)
+        object.__setattr__(unselected_matrix, "rankings", unselected_rankings)
+
+        return selected_matrix, unselected_matrix
+
+    def _split_into_unit_weight_rows(self) -> RankMatrix:
+        """
+        Split each row into one row per voter. There is one voter per unit of weight.
+
+        Each voter's row repeats its source row's ranking and has weight 1. A row with a
+        non-empty voter set gives each of its rows one voter, in sorted order; a row without voters
+        gives its rows an empty voter set. A row of weight 0 has no voters, so it is kept as one
+        row of weight 0. Labels are reset to None. Already validated rows are repeated, so
+        construction is bypassed. A matrix whose weights are all 0 or 1 is returned as is.
+
+        The weights must be integral, and a non-empty voter set must have one voter per unit of
+        weight.
+
+        Returns:
+            RankMatrix: Matrix with one row of weight 1 per voter, and one row of weight 0 per
+                zero-weight row.
+        """
+        split_data, repeats = self.voter_weight_data._split_into_unit_weight_rows()
+        if split_data is self.voter_weight_data:
+            return self
+
+        split_rankings = np.repeat(self.rankings, repeats, axis=0)
+        split_rankings.setflags(write=False)
+        split_matrix = shallow_copy(self)
+        object.__setattr__(split_matrix, "voter_weight_data", split_data)
+        object.__setattr__(split_matrix, "rankings", split_rankings)
+        return split_matrix
+
+    def _pad_rankings(self, num_ranking_positions: int) -> RankMatrix:
+        """
+        Pad every ranking with unranked positions to ``num_ranking_positions``.
+
+        Padding only appends ``END_OF_RANKING_ID`` positions, so the rankings stay valid and
+        construction is bypassed. A matrix already ``num_ranking_positions`` wide is returned as is.
+
+        Args:
+            num_ranking_positions (int): Number of ranking positions to pad to, at least
+                ``num_ranking_positions`` of the matrix.
+
+        Returns:
+            RankMatrix: Matrix with ``num_ranking_positions`` ranking positions and columns.
+
+        Raises:
+            ValueError: ``num_ranking_positions`` is fewer than the matrix's ranking positions.
+        """
+        if num_ranking_positions == self.num_ranking_positions:
+            return self
+        if num_ranking_positions < self.num_ranking_positions:
+            raise ValueError(
+                f"Cannot pad rankings of {self.num_ranking_positions} positions to fewer"
+                f" positions, {num_ranking_positions}."
+            )
+
+        padded_rankings = np.full(
+            (len(self), num_ranking_positions), END_OF_RANKING_ID, dtype=np.intp
+        )
+        padded_rankings[:, : self.num_ranking_positions] = self.rankings
+        padded_rankings.setflags(write=False)
+
+        padded_matrix = shallow_copy(self)
+        object.__setattr__(padded_matrix, "rankings", padded_rankings)
+        object.__setattr__(
+            padded_matrix,
+            "ranking_columns",
+            tuple(f"{RANKING_COLUMN_PREFIX}{i + 1}" for i in range(num_ranking_positions)),
+        )
+        return padded_matrix
+
+    def where(self, ranking_ids: NDArray[np.intp]) -> NDArray[np.intp]:
+        """
+        Find the rows holding exactly the given ranking, given as candidate-set IDs.
+
+        Args:
+            ranking_ids (NDArray[np.intp]): One candidate-set ID of this matrix per ranking
+                position, including trailing ``END_OF_RANKING_ID`` padding, as in a row of
+                ``rankings``.
+
+        Returns:
+            NDArray[np.intp]: Row index of each matching row, in row order. Empty if no row
+                matches.
+
+        Raises:
+            TypeError: ``ranking_ids`` is not an integer array.
+            ValueError: ``ranking_ids`` does not have one entry per ranking position.
+        """
+        ranking_ids = np.asarray(ranking_ids)
+        if ranking_ids.dtype.kind not in "iu":
+            raise TypeError("ranking_ids must be an integer array of candidate-set IDs.")
+        if ranking_ids.shape != (self.num_ranking_positions,):
+            raise ValueError(
+                "ranking_ids must have one entry per ranking position,"
+                f" {self.num_ranking_positions}, received shape {ranking_ids.shape}."
+            )
+
+        return np.flatnonzero(np.all(self.rankings == ranking_ids, axis=1))
+
 
 def _group_ranking_rows(rankings: NDArray[np.intp]) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
     """
@@ -642,10 +860,15 @@ def _concatenate_rank_matrices(
     Args:
         matrices (Sequence[RankMatrix]): Nonempty sequence of matrices in source row order.
         candidates (tuple[Candidate, ...]): Combined candidate universe.
-        max_ranking_length (int): Output width, at least each source matrix's width.
+        max_ranking_length (int): Output width, at least the width of each source matrix that
+            has rows. A matrix without rows may be wider, since it has no rankings to keep.
 
     Returns:
         RankMatrix: Owned combined arrays with a canonical candidate-set table and reset labels.
+
+    Raises:
+        ValueError: A source matrix with rows is wider than ``max_ranking_length``, so rankings
+            would be cut.
     """
     data = _concatenate_voter_weight_data([matrix.voter_weight_data for matrix in matrices])
     rankings = np.full((len(data), max_ranking_length), END_OF_RANKING_ID, dtype=np.intp)
@@ -660,8 +883,18 @@ def _concatenate_rank_matrices(
                 candidate_set, len(candidate_set_ids) + EMPTY_SET_ID
             )
 
+        if not len(matrix):
+            continue
+        if matrix.num_ranking_positions > max_ranking_length:
+            raise ValueError(
+                f"Cannot fit rankings of length {matrix.num_ranking_positions} into"
+                f" max_ranking_length {max_ranking_length}; rankings are only padded, never cut."
+            )
+
         end = offset + len(matrix)
-        rankings[offset:end, : matrix.rankings.shape[1]] = remapping[matrix.rankings - EMPTY_SET_ID]
+        rankings[offset:end, : matrix.num_ranking_positions] = remapping[
+            matrix.rankings - EMPTY_SET_ID
+        ]
         offset = end
 
     return RankMatrix(

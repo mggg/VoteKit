@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from votekit.ballot import RankBallot, ScoreBallot
+from votekit.constants import END_OF_RANKING_ID, END_OF_RANKING_SET
 from votekit.exceptions import ProfileError
 from votekit.pref_profile import (
     CleanedRankProfile,
@@ -1138,6 +1139,204 @@ def test_rank_matrix_apply_mask_rejects_non_boolean_dtype():
         matrix.apply_mask(np.array([1, 0]))
 
 
+@pytest.fixture
+def rank_matrix() -> RankMatrix:
+    """A > B with weight 3 for voters a, b, c; B > A with weight 0; A with weight 2, no voters."""
+    return RankProfile(
+        ballots=[
+            RankBallot(ranking=[{"A"}, {"B"}], weight=3, voter_set={"a", "b", "c"}),
+            RankBallot(ranking=[{"B"}, {"A"}], weight=0),
+            RankBallot(ranking=[{"A"}], weight=2),
+        ]
+    )._matrix
+
+
+@pytest.fixture
+def score_matrix() -> ScoreMatrix:
+    return ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1}), ScoreBallot(scores={"A": 1, "B": 0})],
+        candidates=["A", "B"],
+    )._matrix
+
+
+def test_bin_mask_returns_the_selected_and_unselected_rows(rank_matrix):
+    selected, unselected = rank_matrix._apply_bin_mask(np.array([2, 0, 1]))
+
+    assert selected.voter_weight_data.weights.tolist() == [2.0, 1.0]
+    assert selected.to_df().index.tolist() == [0, 2]
+    assert unselected.voter_weight_data.weights.tolist() == [1.0, 0.0, 1.0]
+    assert unselected.to_df().index.tolist() == [0, 1, 2]
+    assert selected.get_ranking(0) == (frozenset({"A"}), frozenset({"B"}))
+
+
+def test_bin_mask_leaves_a_fully_binned_row_out_of_the_unselected_rows(rank_matrix):
+    selected, unselected = rank_matrix._apply_bin_mask(np.array([3, 0, 2]))
+
+    assert selected.voter_weight_data.weights.tolist() == [3.0, 2.0]
+    assert unselected.voter_weight_data.weights.tolist() == [0.0]
+    assert unselected.to_df().index.tolist() == [1]
+
+
+def test_bin_mask_without_rng_selects_the_first_voters_in_sorted_order(rank_matrix):
+    selected, unselected = rank_matrix._apply_bin_mask(np.array([1, 0, 0]))
+
+    assert selected.to_df()["Voter Set"].tolist() == [frozenset({"a"})]
+    assert unselected.to_df()["Voter Set"].tolist() == [
+        frozenset({"b", "c"}),
+        frozenset(),
+        frozenset(),
+    ]
+
+
+def test_bin_mask_with_rng_func_splits_voters_into_disjoint_shares(rank_matrix):
+    selected, unselected = rank_matrix._apply_bin_mask(
+        np.array([1, 0, 0]), rng_func=np.random.default_rng(0)
+    )
+
+    selected_voters = selected.to_df()["Voter Set"].iloc[0]
+    unselected_voters = unselected.to_df()["Voter Set"].iloc[0]
+    assert (len(selected_voters), len(unselected_voters)) == (1, 2)
+    assert selected_voters | unselected_voters == {"a", "b", "c"}
+
+
+def test_bin_mask_without_splitting_voters_gives_both_parts_the_whole_voter_set(rank_matrix):
+    selected, unselected = rank_matrix._apply_bin_mask(np.array([1, 0, 0]), split_voters=False)
+
+    assert selected.to_df()["Voter Set"].iloc[0] == {"a", "b", "c"}
+    assert unselected.to_df()["Voter Set"].iloc[0] == {"a", "b", "c"}
+
+
+def test_bin_mask_without_splitting_voters_accepts_a_voter_set_not_matching_its_weight():
+    matrix = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}], weight=3, voter_set={"a", "b"})]
+    )._matrix
+
+    selected, unselected = matrix._apply_bin_mask(np.array([1]), split_voters=False)
+
+    assert selected.to_df()["Voter Set"].tolist() == [frozenset({"a", "b"})]
+    assert unselected.to_df()["Voter Set"].tolist() == [frozenset({"a", "b"})]
+
+
+def test_bin_mask_keeps_the_whole_voter_set_of_a_row_in_one_part():
+    matrix = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}], weight=3, voter_set={"a", "b"})]
+    )._matrix
+
+    all_selected, _ = matrix._apply_bin_mask(np.array([3]))
+    _, all_unselected = matrix._apply_bin_mask(np.array([0]))
+
+    assert all_selected.to_df()["Voter Set"].tolist() == [frozenset({"a", "b"})]
+    assert all_unselected.to_df()["Voter Set"].tolist() == [frozenset({"a", "b"})]
+
+
+def test_bin_mask_keeps_fraction_weights():
+    matrix = RankProfile(ballots=[RankBallot(ranking=[{"A"}], weight=Fraction(3))])._matrix
+
+    selected, unselected = matrix._apply_bin_mask(np.array([1]))
+
+    assert selected.voter_weight_data.weights.tolist() == [Fraction(1)]
+    assert unselected.voter_weight_data.weights.tolist() == [Fraction(2)]
+
+
+def test_bin_mask_remaining_weight_may_be_non_integral():
+    matrix = RankProfile(ballots=[RankBallot(ranking=[{"A"}], weight=1.5)])._matrix
+
+    selected, unselected = matrix._apply_bin_mask(np.array([1]))
+
+    assert selected.voter_weight_data.weights.tolist() == [1.0]
+    assert unselected.voter_weight_data.weights.tolist() == [0.5]
+
+
+def test_bin_mask_splits_score_rows(score_matrix):
+    selected, unselected = score_matrix._apply_bin_mask(np.array([1, 0]))
+
+    assert np.array_equal(selected.scores, score_matrix.scores[[0]], equal_nan=True)
+    assert np.array_equal(unselected.scores, score_matrix.scores[[1]], equal_nan=True)
+
+
+def test_bin_mask_above_the_weight_masks_out_the_whole_row(rank_matrix):
+    selected, unselected = rank_matrix._apply_bin_mask(np.array([4, 0, 0]))
+
+    assert selected.voter_weight_data.weights.tolist() == [3.0]
+    assert selected.to_df()["Voter Set"].tolist() == [frozenset({"a", "b", "c"})]
+    assert unselected.to_df().index.tolist() == [1, 2]
+
+
+def test_bin_mask_above_a_non_integral_weight_masks_out_the_whole_row():
+    float_matrix = RankProfile(ballots=[RankBallot(ranking=[{"A"}], weight=1.5)])._matrix
+    fraction_matrix = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}], weight=Fraction(3, 2))]
+    )._matrix
+
+    float_selected, float_unselected = float_matrix._apply_bin_mask(np.array([2]))
+    fraction_selected, fraction_unselected = fraction_matrix._apply_bin_mask(np.array([2]))
+
+    assert float_selected.voter_weight_data.weights.tolist() == [1.5]
+    assert fraction_selected.voter_weight_data.weights.tolist() == [Fraction(3, 2)]
+    assert len(float_unselected) == len(fraction_unselected) == 0
+
+
+def test_bin_mask_rejects_a_non_integer_mask(rank_matrix):
+    with pytest.raises(TypeError, match="integer numpy array"):
+        rank_matrix._apply_bin_mask(np.array([1.0, 0.0, 2.0]))
+
+
+def test_bin_mask_rejects_the_wrong_shape(rank_matrix):
+    with pytest.raises(ValueError, match=r"shape \(3,\)"):
+        rank_matrix._apply_bin_mask(np.array([3, 0]))
+    with pytest.raises(ValueError, match=r"shape \(3,\)"):
+        rank_matrix._apply_bin_mask(np.array([[1, 0], [0, 0], [1, 0]]))
+
+
+def test_bin_mask_rejects_a_negative_entry(rank_matrix):
+    with pytest.raises(ValueError, match="non-negative"):
+        rank_matrix._apply_bin_mask(np.array([-1, 0, 0]))
+
+
+def test_bin_mask_rejects_splitting_a_voter_set_not_matching_its_weight():
+    matrix = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}], weight=3, voter_set={"a", "b"})]
+    )._matrix
+
+    with pytest.raises(ValueError, match="voter set of size 2 but weight 3"):
+        matrix._apply_bin_mask(np.array([1]))
+
+
+def test_rank_matrix_where_finds_rows_with_a_ranking_of_candidate_set_ids(rank_matrix):
+    a_only = rank_matrix.rankings[2].copy()
+
+    assert rank_matrix.where(a_only).tolist() == [2]
+
+
+def test_rank_matrix_where_finds_no_row_for_an_absent_ranking(rank_matrix):
+    padding_only = np.array([END_OF_RANKING_ID, END_OF_RANKING_ID])
+
+    assert rank_matrix.where(padding_only).tolist() == []
+
+
+def test_rank_matrix_where_rejects_a_ranking_of_the_wrong_length(rank_matrix):
+    with pytest.raises(ValueError, match="one entry per ranking position, 2"):
+        rank_matrix.where(rank_matrix.rankings[2, :1])
+
+
+def test_rank_matrix_where_rejects_candidate_sets_instead_of_ids(rank_matrix):
+    with pytest.raises(TypeError, match="integer array of candidate-set IDs"):
+        rank_matrix.where(np.array([frozenset({"A"}), END_OF_RANKING_SET], dtype=object))
+
+
+def test_score_matrix_where_matches_nan_to_nan_and_not_to_zero(score_matrix):
+    assert score_matrix.where(np.array([1.0, np.nan])).tolist() == [0]
+    assert score_matrix.where(np.array([1.0, 0.0])).tolist() == [1]
+
+
+def test_score_matrix_apply_mask_keeps_rows_and_their_labels(score_matrix):
+    masked = score_matrix.apply_mask(np.array([False, True]))
+
+    assert masked.to_df().index.tolist() == [1]
+    assert masked.scores.tolist() == [[1.0, 0.0]]
+    assert not masked.scores.flags.writeable
+
+
 @pytest.mark.parametrize("fraction_weights", [False, True])
 def test_score_matrix_grouping_canonicalizes_nan_keys_but_preserves_source_scores(fraction_weights):
     nan_values = np.array([0x7FF8000000000001, 0xFFF8000000000002], dtype=np.uint64).view(
@@ -1222,3 +1421,172 @@ def test_trusted_score_constructor_derives_metadata_and_shares_immutable_storage
     exported.loc[0, "A"] = 99.0
 
     assert result.to_df().loc[0, "A"] == 1.0
+
+
+def test_split_into_unit_weight_rows_gives_each_voter_its_own_row(rank_matrix):
+    split = rank_matrix._split_into_unit_weight_rows()
+
+    a_then_b = (frozenset({"A"}), frozenset({"B"}))
+    assert split.voter_weight_data.weights.tolist() == [1.0, 1.0, 1.0, 0.0, 1.0, 1.0]
+    assert [split.get_ranking(row) for row in range(len(split))] == [
+        a_then_b,
+        a_then_b,
+        a_then_b,
+        (frozenset({"B"}), frozenset({"A"})),
+        (frozenset({"A"}),),
+        (frozenset({"A"}),),
+    ]
+
+
+def test_split_into_unit_weight_rows_gives_one_voter_per_row_and_none_to_rows_without_voters(
+    rank_matrix,
+):
+    split = rank_matrix._split_into_unit_weight_rows()
+
+    assert split.voter_weight_data.voter_sets is not None
+    assert split.voter_weight_data.voter_sets.tolist() == [
+        frozenset({"a"}),
+        frozenset({"b"}),
+        frozenset({"c"}),
+        frozenset(),
+        frozenset(),
+        frozenset(),
+    ]
+
+
+def test_split_into_unit_weight_rows_assigns_voters_in_str_order():
+    matrix = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}], weight=3, voter_set={"v2", "v10", "v1"})]
+    )._matrix
+
+    split = matrix._split_into_unit_weight_rows()
+
+    assert split.voter_weight_data.voter_sets is not None
+    assert split.voter_weight_data.voter_sets.tolist() == [
+        frozenset({"v1"}),
+        frozenset({"v10"}),
+        frozenset({"v2"}),
+    ]
+
+
+def test_split_into_unit_weight_rows_keeps_fraction_weights():
+    matrix = RankProfile(ballots=[RankBallot(ranking=[{"A"}], weight=Fraction(2))])._matrix
+
+    split = matrix._split_into_unit_weight_rows()
+
+    assert split.voter_weight_data.weight_kind is WeightKind.FRACTION
+    assert split.voter_weight_data.weights.tolist() == [Fraction(1), Fraction(1)]
+
+
+def test_split_into_unit_weight_rows_returns_a_matrix_of_weights_zero_and_one_as_is():
+    matrix = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}], weight=1), RankBallot(ranking=[{"B"}], weight=0)]
+    )._matrix
+
+    assert matrix._split_into_unit_weight_rows() is matrix
+
+
+def test_split_into_unit_weight_rows_resets_labels(rank_matrix):
+    labeled = rank_matrix.apply_mask(np.array([True, False, True]))
+
+    split = labeled._split_into_unit_weight_rows()
+
+    assert labeled.voter_weight_data.ballot_index is not None
+    assert split.voter_weight_data.ballot_index is None
+    assert split.to_df().index.tolist() == [0, 1, 2, 3, 4]
+
+
+def test_split_into_unit_weight_rows_returns_read_only_arrays(rank_matrix):
+    split_rankings = rank_matrix._split_into_unit_weight_rows()
+    split_scores = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1}, weight=2)], candidates=["A"]
+    )._matrix._split_into_unit_weight_rows()
+
+    assert not split_rankings.rankings.flags.writeable
+    assert not split_scores.scores.flags.writeable
+    assert not split_rankings.voter_weight_data.weights.flags.writeable
+
+
+def test_split_into_unit_weight_rows_repeats_score_rows_and_keeps_unscored_entries():
+    matrix = ScoreProfile(
+        ballots=[ScoreBallot(scores={"A": 1}, weight=2), ScoreBallot(scores={"B": 0}, weight=1)],
+        candidates=["A", "B"],
+    )._matrix
+
+    split = matrix._split_into_unit_weight_rows()
+
+    assert split.voter_weight_data.weights.tolist() == [1.0, 1.0, 1.0]
+    assert np.array_equal(
+        split.scores,
+        np.array([[1.0, np.nan], [1.0, np.nan], [np.nan, 0.0]]),
+        equal_nan=True,
+    )
+
+
+def test_voter_weight_data_split_into_unit_weight_rows_returns_how_often_each_row_repeats(
+    rank_matrix,
+):
+    data = rank_matrix.voter_weight_data
+
+    split_data, repeats = data._split_into_unit_weight_rows()
+
+    assert repeats.tolist() == [3, 1, 2]
+    assert len(split_data) == 6
+
+
+def test_voter_weight_data_split_into_unit_weight_rows_returns_itself_when_nothing_splits():
+    data = RankProfile(
+        ballots=[RankBallot(ranking=[{"A"}], weight=1), RankBallot(ranking=[{"B"}], weight=0)]
+    )._matrix.voter_weight_data
+
+    split_data, repeats = data._split_into_unit_weight_rows()
+
+    assert split_data is data
+    assert repeats.tolist() == [1, 1]
+
+
+def test_pad_rankings_appends_unranked_positions_and_ranking_columns(rank_matrix):
+    padded = rank_matrix._pad_rankings(4)
+
+    assert padded.num_ranking_positions == 4
+    assert padded.ranking_columns == ("Ranking_1", "Ranking_2", "Ranking_3", "Ranking_4")
+    assert (padded.rankings[:, 2:] == END_OF_RANKING_ID).all()
+    assert [padded.get_ranking(row) for row in range(len(padded))] == [
+        rank_matrix.get_ranking(row) for row in range(len(rank_matrix))
+    ]
+    assert padded.voter_weight_data is rank_matrix.voter_weight_data
+
+
+def test_pad_rankings_returns_a_matrix_already_that_wide_as_is(rank_matrix):
+    assert rank_matrix._pad_rankings(rank_matrix.num_ranking_positions) is rank_matrix
+
+
+def test_pad_rankings_rejects_fewer_positions(rank_matrix):
+    with pytest.raises(
+        ValueError, match="Cannot pad rankings of 2 positions to fewer positions, 1"
+    ):
+        rank_matrix._pad_rankings(1)
+
+
+def test_pad_rankings_keeps_labels(rank_matrix):
+    labeled = rank_matrix.apply_mask(np.array([True, False, True]))
+
+    padded = labeled._pad_rankings(3)
+
+    assert padded.to_df().index.tolist() == [0, 2]
+
+
+def test_pad_rankings_pads_a_matrix_without_rows(rank_matrix):
+    empty = rank_matrix.apply_mask(np.zeros(len(rank_matrix), dtype=bool))
+
+    padded = empty._pad_rankings(3)
+
+    assert padded.rankings.shape == (0, 3)
+    assert padded.ranking_columns == ("Ranking_1", "Ranking_2", "Ranking_3")
+
+
+def test_pad_rankings_returns_a_valid_read_only_matrix(rank_matrix):
+    padded = rank_matrix._pad_rankings(3)
+
+    assert not padded.rankings.flags.writeable
+    assert padded.copy() == padded

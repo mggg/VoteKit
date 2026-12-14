@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import csv
 import io
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
+from numbers import Real
 from os import PathLike
 from pathlib import Path
 from typing import Self, cast
@@ -20,7 +21,7 @@ from votekit._df_schema import (
 )
 from votekit.ballot import Ballot, RankBallot
 from votekit.constants import EMPTY_CANDIDATE_SET, EMPTY_VOTER_SET, END_OF_RANKING_SET
-from votekit.exceptions import ProfileError
+from votekit.exceptions import ProfileError, TransformContractError
 from votekit.pref_profile.csv_utils import (
     _parse_ballot_from_rank_csv,
     _parse_profile_data_from_rank_csv,
@@ -32,6 +33,22 @@ from votekit.pref_profile.pref_profile._candidate_names import (
 )
 from votekit.pref_profile.pref_profile.preference_profile import PreferenceProfile
 from votekit.pref_profile.profile_matrix import RankMatrix
+from votekit.pref_profile.profile_matrix.rank_matrix import _concatenate_rank_matrices
+from votekit.pref_profile.profile_transform.protocol import (
+    ProfileTransform,
+    RankingRow,
+    RankRowTransformFn,
+)
+from votekit.pref_profile.profile_transform.transform import (
+    _build_rank_matrix,
+    _validate_profile_transform,
+    _validate_ranking,
+    _validate_row_transform_fn,
+)
+from votekit.pref_profile.profile_transform.transform_utils import (
+    _int_weights,
+    _validate_one_voter_per_unit_weight,
+)
 from votekit.pref_profile.utils import _subtract_rank_profiles, _sum_rank_profiles
 from votekit.types import Candidate
 from votekit.utils import (
@@ -567,6 +584,365 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
                 weights.
         """
         return _subtract_rank_profiles(self, other)
+
+    def map(
+        self,
+        row_transform_fn: RankRowTransformFn,
+        per_voter_probability: float | Callable[[RankingRow], float] = 1.0,
+        *,
+        apply_by_ballot_type: bool = False,
+        group_ballots: bool = True,
+        rng: int | np.random.Generator | None = None,
+    ) -> RankProfile:
+        """
+        Apply a function to each ranking in the profile with some probability.
+
+        ``row_transform_fn`` is called as ``row_transform_fn(row, rng)``. ``row`` is the ranking
+        given as a 1D array of candidate sets. ``rng`` is the random noise generator made from this
+        call's ``rng``. A deterministic function still accepts ``rng`` but ignores it. To pass extra
+        arguments to ``row_transform_fn``, curry them first.
+
+        For example,
+            profile.map(``functools.partial(row_transform_fn, candidate="A")``)
+
+        You may edit and return the supplied row. If you return your own array, keep its contents
+        stable until ``map()`` returns. If you reuse a work buffer, return ``buffer.copy()``.
+
+        The ``row_transform_fn`` can be applied per ballot type or per voter. If
+        ``apply_by_ballot_type`` is True, the profile's ballots are grouped by their rankings and
+        the function is applied to each group. If False, the function is applied to each unit of
+        weight in the profile where each unit of weight is one voter.
+
+        ``per_voter_probability`` selects the voters to map, leaving the others unchanged.
+        A probability of 1 maps every row including zero-weight ballots. A probability of 0 returns
+        the profile unchanged. Otherwise, each voter is selected independently with the given
+        probability. If a row's voter set is non-empty, the voter sets will be partitioned into
+        selected and unselected voters.
+
+        Mapped rankings only need to form a valid profile. ``max_ranking_length`` will be the
+        length of the longest ranking within the profile after mapping, accounting for ties.
+        Candidate(s) added by ``row_transform_fn`` are appended to the profile's candidates.
+
+        Args:
+            row_transform_fn (RankRowTransformFn): Function applied to each selected ranking of the
+                profile.
+            per_voter_probability (float | Callable[[NDArray], float], optional): Probability that
+                each voter is mapped. A float applies to all voters. A callable is evaluated once
+                per ranking row. Defaults to 1.0.
+            apply_by_ballot_type (bool, optional): Applies ``row_transform_fn`` once per unique
+                ranking rather than once per voter. Defaults to False.
+            group_ballots (bool, optional): Whether to group the resulting profile by ballot type.
+                Defaults to True.
+            rng (int | np.random.Generator, optional): Seed or generator for voter selection,
+                voter set sampling, and ``row_transform_fn``. Defaults to None.
+
+        Returns:
+            RankProfile: The transformed profile, including unselected voters.
+
+        Raises:
+            TypeError: Scalar probability is not a real number.
+            ValueError: Scalar probability lies outside [0, 1], or the probability function returns
+                a value outside [0, 1].
+            TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
+            ValueError: The function adds an invalid candidate name, such as "~", a name containing
+                ":", or a negative integer.
+            ProfileError: The result adds a name reserved for ranking columns.
+            ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
+            ValueError: Profile has non-integral weights when voters are sampled or
+                ``apply_by_ballot_type`` is False.
+            ValueError: A row's non-empty voter set does not match its weight when voters are
+                sampled or ``apply_by_ballot_type`` is False.
+            TransformContractError: ``row_transform_fn`` is not a function that accepts ``row``
+                and ``rng``.
+            TransformContractError: ``row_transform_fn`` returns a ranking that is not a sequence of
+                candidate sets.
+            ValueError: A mapped ranking has an invalid candidate set or tilde following a candidate
+                set.
+        """
+
+        _validate_row_transform_fn(row_transform_fn)
+
+        if not callable(per_voter_probability):
+            if isinstance(per_voter_probability, bool) or not isinstance(
+                per_voter_probability, Real
+            ):
+                raise TypeError(
+                    "per_voter_probability must be a real number, received"
+                    f" {type(per_voter_probability)}."
+                )
+            if not 0 <= float(per_voter_probability) <= 1:
+                raise ValueError(
+                    f"per_voter_probability must lie in [0, 1], received {per_voter_probability}."
+                )
+
+        if len(self._matrix) == 0 or per_voter_probability == 0:
+            return self
+
+        if (per_voter_probability != 1) or not apply_by_ballot_type:
+            _validate_one_voter_per_unit_weight(self._matrix)
+
+        rng = np.random.default_rng(rng)
+
+        if per_voter_probability == 1:
+            selected_matrix, unselected_matrix = self._matrix, None
+        else:
+            int_weights = _int_weights(self._matrix.voter_weight_data)
+            probabilities = (
+                [per_voter_probability(ranking) for ranking in self._matrix.get_ranking_array()]
+                if callable(per_voter_probability)
+                else per_voter_probability
+            )
+            try:
+                probability_array = np.asarray(probabilities, dtype=np.float64)
+                if callable(per_voter_probability) and probability_array.shape != (
+                    len(self._matrix),
+                ):
+                    raise ValueError(
+                        "per_voter_probability must return a real number that lies in [0,1] for"
+                        " every ballot. Check your per_voter_probability callable."
+                    )
+                weight_selected = rng.binomial(int_weights, probability_array)
+            except (TypeError, ValueError) as error:
+                raise type(error)(
+                    "per_voter_probability must return a real number that lies in [0,1] for every"
+                    " ballot. Check your per_voter_probability callable."
+                ) from error
+            selected_matrix, unselected_matrix = self._matrix._apply_bin_mask(
+                weight_selected, rng_func=rng
+            )
+
+        if apply_by_ballot_type:
+            selected_matrix = selected_matrix.group_ballots()
+        else:
+            selected_matrix = selected_matrix._split_into_unit_weight_rows()
+
+        # The matrix keeps these validated frozensets alive throughout the map.
+        source_set_ids = {id(cand_set) for cand_set in selected_matrix.cand_sets}
+        transformed_rankings = [
+            _validate_ranking(
+                row_transform_fn(ranking, rng), selected_matrix, ranking_idx, source_set_ids
+            )
+            for ranking_idx, ranking in enumerate(selected_matrix.get_ranking_array())
+        ]
+        transformed_matrix = _build_rank_matrix(transformed_rankings, selected_matrix)
+
+        if unselected_matrix is not None and len(unselected_matrix):
+            max_ranking_length = max(
+                unselected_matrix.num_ranking_positions, transformed_matrix.num_ranking_positions
+            )
+            result_matrix = _concatenate_rank_matrices(
+                [unselected_matrix, transformed_matrix],
+                transformed_matrix.candidates,
+                max_ranking_length,
+            )
+        else:
+            result_matrix = transformed_matrix
+
+        # a valid profile needs valid candidate names, so names added by the transform are checked
+        existing_cands = set(self.candidates)
+        new_cands = [cand for cand in result_matrix.candidates if cand not in existing_cands]
+        if new_cands:
+            _validate_candidate_names(
+                new_cands, "the candidates added by row_transform_fn", require_stripped_names=True
+            )
+
+        if group_ballots:
+            result_matrix = result_matrix.group_ballots()
+
+        return RankProfile._from_matrix(
+            result_matrix, max_ranking_length=result_matrix.num_ranking_positions
+        )
+
+    def transform(
+        self,
+        profile_transform: ProfileTransform[RankMatrix],
+        per_voter_probability: float | Callable[[RankingRow], float] = 1.0,
+        *,
+        group_ballots: bool = True,
+        rng: int | np.random.Generator | None = None,
+    ) -> RankProfile:
+        """
+        Apply a ProfileTransform to the profile's matrix with some probability.
+
+        ``profile_transform`` is called as ``profile_transform.transform_matrix(matrix, rng)``.
+        ``matrix`` is the RankMatrix of the selected voters' rankings. ``rng`` is the random noise
+        generator made from this call's ``rng``. See
+        :class:`~votekit.pref_profile.profile_transform.ProfileTransform` for how transformed
+        and unselected rows are combined.
+
+        ``per_voter_probability`` selects the voters to transform, leaving the others unchanged.
+        A probability of 1 transforms every ballot including zero-weight ballots. A probability of
+        0 returns the profile unchanged. Otherwise, each voter is selected independently with the
+        given probability. If a row's voter set is non-empty, the voter sets will be partitioned
+        into selected and unselected voters.
+
+        Transformed rankings only need to form a valid profile. ``max_ranking_length`` will be the
+        length of the longest ranking within the profile after transforming, accounting for ties.
+        Candidate(s) added by ``profile_transform`` are appended to the profile's candidates.
+
+        Args:
+            profile_transform (ProfileTransform[RankMatrix]): Transform applied to the selected
+                voters' rankings.
+            per_voter_probability (float | Callable[[NDArray], float], optional): Probability that
+                each voter is transformed. A float applies to all voters. A callable is evaluated
+                once per ranking row. Defaults to 1.0.
+            group_ballots (bool, optional): Whether to group the resulting profile by ballot type.
+                Defaults to True.
+            rng (int | np.random.Generator, optional): Seed or generator for voter selection,
+                voter set sampling, and ``profile_transform``. Defaults to None.
+
+        Returns:
+            RankProfile: The transformed profile, including unselected voters.
+
+        Raises:
+            TypeError: Scalar probability is not a real number.
+            ValueError: Scalar probability lies outside [0, 1], or the probability function returns
+                a value outside [0, 1].
+            TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
+            ValueError: The transform adds an invalid candidate name, such as "~", a name
+                containing ":", or a negative integer.
+            ProfileError: The result adds a name reserved for ranking columns.
+            ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
+            ValueError: The result has duplicate candidates.
+            ValueError: Profile has non-integral weights when voters are sampled.
+            ValueError: A row's non-empty voter set does not match its weight when voters are
+                sampled.
+            ProfileError: The transformed weights cannot be combined with the profile's weights.
+            TransformContractError: ``profile_transform`` is not a ProfileTransform instance, or
+                does not return a RankMatrix.
+        """
+        _validate_profile_transform(profile_transform)
+
+        if not callable(per_voter_probability):
+            if isinstance(per_voter_probability, bool) or not isinstance(
+                per_voter_probability, Real
+            ):
+                raise TypeError(
+                    "per_voter_probability must be a real number, received"
+                    f" {type(per_voter_probability)}."
+                )
+            if not 0 <= float(per_voter_probability) <= 1:
+                raise ValueError(
+                    f"per_voter_probability must lie in [0, 1], received {per_voter_probability}."
+                )
+
+        if len(self._matrix) == 0 or per_voter_probability == 0:
+            return self
+
+        if per_voter_probability != 1:
+            _validate_one_voter_per_unit_weight(self._matrix)
+
+        rng = np.random.default_rng(rng)
+
+        if per_voter_probability == 1:
+            selected_matrix, unselected_matrix = self._matrix, None
+        else:
+            int_weights = _int_weights(self._matrix.voter_weight_data)
+            probabilities = (
+                [per_voter_probability(ranking) for ranking in self._matrix.get_ranking_array()]
+                if callable(per_voter_probability)
+                else per_voter_probability
+            )
+            try:
+                probability_array = np.asarray(probabilities, dtype=np.float64)
+                if callable(per_voter_probability) and probability_array.shape != (
+                    len(self._matrix),
+                ):
+                    raise ValueError(
+                        "per_voter_probability must return a real number that lies in [0,1] for"
+                        " every ballot. Check your per_voter_probability callable."
+                    )
+                weight_selected = rng.binomial(int_weights, probability_array)
+            except (TypeError, ValueError) as error:
+                raise type(error)(
+                    "per_voter_probability must return a real number that lies in [0,1] for every"
+                    " ballot. Check your per_voter_probability callable."
+                ) from error
+            selected_matrix, unselected_matrix = self._matrix._apply_bin_mask(
+                weight_selected, rng_func=rng
+            )
+
+        transformed_matrix = profile_transform.transform_matrix(selected_matrix, rng)
+        if not isinstance(transformed_matrix, RankMatrix):
+            raise TransformContractError(
+                f"profile_transform must return a RankMatrix, got {type(transformed_matrix)}."
+            )
+        # RankMatrix constructor has validated the matrix except for max_candidates_ranked
+        if transformed_matrix.has_ties().any():
+            max_candidates_ranked = transformed_matrix.max_candidates_ranked()
+            if max_candidates_ranked > transformed_matrix.num_ranking_positions:
+                transformed_matrix = transformed_matrix._pad_rankings(max_candidates_ranked)
+
+        # the profile is already valid, so only the candidates profile_transform returns are checked
+        if len(set(transformed_matrix.candidates)) != len(transformed_matrix.candidates):
+            raise ValueError(
+                "Candidates must be unique. Two or more candidates have the same identity after"
+                " transform."
+            )
+
+        # validate candidates on zero-weight ballots and candidates added by profile_transform.
+        table_cands = [cand for cand_set in transformed_matrix.cand_sets[2:] for cand in cand_set]
+        cands_to_check = (*transformed_matrix.candidates, *table_cands)
+        _validate_candidate_names(
+            cands_to_check, "the candidates added by profile_transform", require_stripped_names=True
+        )
+
+        transformed_matrix._validate_candidate_sets(transformed_matrix.cand_sets)
+
+        if unselected_matrix is not None and len(unselected_matrix):
+            existing_cands = set(self.candidates)
+            candidates = self.candidates + tuple(
+                cand for cand in transformed_matrix.candidates if cand not in existing_cands
+            )
+            max_ranking_length = max(
+                unselected_matrix.num_ranking_positions,
+                transformed_matrix.num_ranking_positions if len(transformed_matrix) else 0,
+            )
+            result_matrix = _concatenate_rank_matrices(
+                [unselected_matrix, transformed_matrix], candidates, max_ranking_length
+            )
+        else:
+            result_matrix = transformed_matrix
+
+        if group_ballots:
+            result_matrix = result_matrix.group_ballots()
+        return RankProfile._from_matrix(
+            result_matrix, max_ranking_length=result_matrix.num_ranking_positions
+        )
+
+    def where(self, row: pd.Series) -> pd.Index:
+        """
+        Find the ballots with a ranking, by their Ballot Index.
+
+        Args:
+            row (pd.Series): A row of ``to_df()``, or any mapping from the ranking columns to sets
+                or frozensets of candidates, including trailing ``frozenset({"~"})`` padding. Other
+                entries, such as Weight and Voter Set, are ignored.
+
+        Returns:
+            pd.Index: Ballot Index of each ballot with exactly this ranking, in profile order.
+
+        Raises:
+            KeyError: ``row`` lacks one of the profile's ranking columns.
+            TypeError: A ranking entry is not a set or frozenset.
+        """
+        ranking = [row[column] for column in self._matrix.ranking_columns]
+        if any(not isinstance(cand_set, (set, frozenset)) for cand_set in ranking):
+            raise TypeError("ranking entries must be sets or frozensets of candidates.")
+
+        # the matrix compares candidate-set IDs, so the ranking is encoded with its table here
+        cand_set_to_id = {
+            cand_set: cand_set_id for cand_set_id, cand_set in self._matrix.iter_candidate_sets()
+        }
+        ranking_ids = [cand_set_to_id.get(frozenset(cand_set)) for cand_set in ranking]
+        if None in ranking_ids:
+            row_idxs = np.empty(0, dtype=np.intp)
+        else:
+            row_idxs = self._matrix.where(np.array(ranking_ids, dtype=np.intp))
+
+        ballot_index = self._matrix.voter_weight_data.ballot_index
+        labels = row_idxs if ballot_index is None else ballot_index[row_idxs]
+        return pd.Index(labels, name=BALLOT_INDEX_NAME)
 
     def group_ballots(self) -> RankProfile:
         """

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import pickle
-import re
 import urllib.request
 import warnings
 from collections.abc import Iterator, Sequence
@@ -295,20 +294,11 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
 
     def _validate_candidates(self) -> None:
         """
-        Check reserved ranking-column names and membership after candidate normalization.
+        Check that all candidates cast are declared after candidate normalization.
 
         Raises:
-            ProfileError: A candidate name is reserved or candidates cast are undeclared.
+            ProfileError: Candidates cast are undeclared.
         """
-        for candidate in self.candidates:
-            if isinstance(candidate, str) and re.fullmatch(
-                rf"{re.escape(RANKING_COLUMN_PREFIX)}\d+", candidate
-            ):
-                raise ProfileError(
-                    f"{candidate} is a name reserved for ranking columns, it cannot be used as a "
-                    "candidate name."
-                )
-
         if not set(self.candidates_cast).issubset(self.candidates):
             raise ProfileError(
                 "Candidates cast are not a subset of candidates list. The following "

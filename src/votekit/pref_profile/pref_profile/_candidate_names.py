@@ -29,6 +29,7 @@ def _normalize_unique_candidates(
         tuple[Candidate, ...]: Normalized candidate names.
 
     Raises:
+        ProfileError: A normalized name is reserved for a ranking column.
         ProfileError: Two entries have the same identity after normalization.
         TypeError: Candidates is a bare string or a candidate has an unsupported type.
         ValueError: A normalized name contains a prohibited value or character.
@@ -71,6 +72,7 @@ def _normalize_ranking_set(
         ValueError: Integer candidate must be non-negative.
         ValueError: Candidate set cannot contain "~" as a candidate nor ":" within any of its
             candidate names.
+        ProfileError: A stripped name is reserved for a ranking column.
     """
     if not isinstance(candidate_set, (set, frozenset)):
         raise TypeError("Ranking cells must contain sets or frozensets of candidates.")
