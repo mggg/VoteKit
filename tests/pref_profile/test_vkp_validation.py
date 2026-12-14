@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from votekit.exceptions import ProfileError
-from votekit.pref_profile import RankProfile
+from votekit.pref_profile import PreferenceProfile, RankProfile, ScoreProfile
 from votekit.pref_profile.io import vkp
 from votekit.pref_profile.io.vkp.v1 import container, metadata, reader
 from votekit.pref_profile.io.vkp.v1.format import (
@@ -69,14 +69,14 @@ def test_corrupt_header_toc_and_sections(index):
     data = bytearray(_fixture("single_rank"))
     data[index] ^= 1
     with pytest.raises(ProfileError):
-        vkp.read_vkp(bytes(data))
+        PreferenceProfile.from_vkp(bytes(data))
 
 
 def test_exact_file_framing():
     data = _fixture("single_rank")
     for malformed in (data[:-1], data + b"x", data[:-2] + b"x" + data[-1:]):
         with pytest.raises(ProfileError):
-            vkp.read_vkp(malformed)
+            RankProfile.from_vkp(malformed)
 
 
 @pytest.mark.parametrize("index,value", [(0, 128), (1, 31), (2, 33), (4, 2), (5, 1), (5, 7)])
@@ -96,7 +96,7 @@ def test_invalid_ranking_ids_and_padding(ranking):
     sections[1] = sections[1][:8] + pack("<I", 3) + sections[1][12:]
     sections[2] = ranking
     with pytest.raises(ProfileError):
-        vkp.read_vkp(_assemble(1, sections))
+        RankProfile.from_vkp(_assemble(1, sections))
 
 
 def test_ties_count_distinct_candidates_and_require_ordered_members():
@@ -105,12 +105,12 @@ def test_ties_count_distinct_candidates_and_require_ordered_members():
     for pair in ((1, 0), (0, 0), (0, 2)):
         sections[1] = original[:-8] + pack("<II", *pair)
         with pytest.raises(ProfileError):
-            vkp.read_vkp(_assemble(1, sections))
+            RankProfile.from_vkp(_assemble(1, sections))
 
     sections[1] = original[:8] + pack("<I", 1) + original[12:]
     sections[2] = bytes([2, 1])
     with pytest.raises(ProfileError, match="max_ranking_length"):
-        vkp.read_vkp(_assemble(1, sections))
+        RankProfile.from_vkp(_assemble(1, sections))
 
 
 @pytest.mark.parametrize("candidate", [" A", "A ", "~", "Ranking_2", "x:y"])
@@ -118,7 +118,7 @@ def test_invalid_candidate_names(candidate):
     sections = _sections("single_rank")
     sections[1] = sections[1][:22] + pack("<BI", 0, len(candidate)) + candidate.encode() + bytes(4)
     with pytest.raises(ProfileError):
-        vkp.read_vkp(_assemble(1, sections))
+        RankProfile.from_vkp(_assemble(1, sections))
 
 
 @pytest.mark.parametrize(
@@ -143,7 +143,7 @@ def test_invalid_section_contents(name, code, payload):
     sections = _sections(name)
     sections[code] = payload
     with pytest.raises(ProfileError):
-        vkp.read_vkp(_assemble(1 if name == "single_rank" else 2, sections))
+        PreferenceProfile.from_vkp(_assemble(1 if name == "single_rank" else 2, sections))
 
 
 def test_voter_names_are_strictly_increasing():
@@ -152,7 +152,7 @@ def test_voter_names_are_strictly_increasing():
     for names in (b"aa", b"ba"):
         sections[13] = names
         with pytest.raises(ProfileError):
-            vkp.read_vkp(_assemble(2, sections))
+            ScoreProfile.from_vkp(_assemble(2, sections))
 
 
 def test_nonminimal_encodings_canonicalize_on_save():
@@ -160,8 +160,8 @@ def test_nonminimal_encodings_canonicalize_on_save():
     sections[1] = sections[1][:17] + bytes([2, 3, 8]) + sections[1][20:]
     sections[2] = bytes(2)
     sections[4] = pack("<d", 1.0)
-    profile = vkp.read_vkp(_assemble(1, sections))
-    assert vkp.write_vkp(profile._matrix, None, compression="none") == _fixture("single_rank")
+    profile = RankProfile.from_vkp(_assemble(1, sections))
+    assert profile.to_vkp(compression="none") == _fixture("single_rank")
 
 
 def test_bad_section_set_and_lengths_fail_before_data_reads():
@@ -169,7 +169,7 @@ def test_bad_section_set_and_lengths_fail_before_data_reads():
     for malformed in ({1: sections[1], 2: sections[2]}, {**sections, 5: b""}, {**sections, 2: b""}):
         stream = BytesIO(_assemble(1, malformed))
         with pytest.raises(ProfileError):
-            vkp.read_vkp(stream)
+            RankProfile.from_vkp(stream)
         assert stream.tell() == 24 + 32 * len(malformed) + len(sections[1])
 
 
@@ -178,14 +178,14 @@ def test_memory_estimate_includes_empty_ranking_labels_and_matrix_expansion(monk
     sections = _sections("empty_rank")
     sections[1] = bytes(8) + bytes([255]) * 4 + sections[1][12:]
     with pytest.raises(MemoryError):
-        vkp.read_vkp(_assemble(1, sections))
+        RankProfile.from_vkp(_assemble(1, sections))
 
     sections = _sections("single_rank")
     sections[1] = pack("<Q", 500) + sections[1][8:]
     sections[2] = bytes(500)
     sections[4] = bytes(500)
     with pytest.raises(MemoryError):
-        vkp.read_vkp(_assemble(1, sections))
+        RankProfile.from_vkp(_assemble(1, sections))
 
 
 def _compressed_entry(data: bytes, raw_length: int) -> TocEntry:
@@ -227,7 +227,7 @@ def test_invalid_header_fields_with_valid_checksum(position, value):
     data[position] = value
     data[20:24] = pack("<I", crc32(data[:20]))
     with pytest.raises(ProfileError):
-        vkp.read_vkp(bytes(data))
+        RankProfile.from_vkp(bytes(data))
 
 
 @pytest.mark.parametrize(
@@ -239,7 +239,7 @@ def test_invalid_metadata_codes(position, value):
     meta[position] = value
     sections[1] = bytes(meta)
     with pytest.raises(ProfileError):
-        vkp.read_vkp(_assemble(1, sections))
+        RankProfile.from_vkp(_assemble(1, sections))
 
 
 def test_malformed_candidate_and_tie_tables():
@@ -255,7 +255,7 @@ def test_malformed_candidate_and_tie_tables():
     ):
         sections[1] = meta
         with pytest.raises(ProfileError):
-            vkp.read_vkp(_assemble(1, sections))
+            RankProfile.from_vkp(_assemble(1, sections))
 
 
 def test_weight_cap_uses_accurate_float_sum():
@@ -264,7 +264,7 @@ def test_weight_cap_uses_accurate_float_sum():
     sections[3] *= 3
     sections[4] = pack("<ddd", 2**50, 2**-3, 2**-56)
     with pytest.raises(ProfileError, match="Total ballot weight"):
-        vkp.read_vkp(_assemble(2, sections))
+        ScoreProfile.from_vkp(_assemble(2, sections))
 
 
 def test_zero_length_section_and_frame_without_declared_content_size():
@@ -310,7 +310,7 @@ def test_reserved_score_candidate_names_rejected(candidate):
     )
     sections[3] = pack("<d", 1.0)
     with pytest.raises(ProfileError, match="reserved"):
-        vkp.read_vkp(_assemble(2, sections))
+        ScoreProfile.from_vkp(_assemble(2, sections))
 
 
 def test_truncated_known_size_input_raises_profile_error_before_memory_check(tmp_path, monkeypatch):
@@ -321,12 +321,12 @@ def test_truncated_known_size_input_raises_profile_error_before_memory_check(tmp
     truncated = header_body + pack("<I", crc32(header_body)) + toc
 
     with pytest.raises(ProfileError, match="Header declares"):
-        vkp.read_vkp(truncated)
+        PreferenceProfile.from_vkp(truncated)
 
     path = tmp_path / "truncated.vkp"
     path.write_bytes(truncated)
     with pytest.raises(ProfileError, match="Header declares"):
-        vkp.read_vkp(path)
+        PreferenceProfile.from_vkp(path)
 
 
 def test_truncated_candidate_tag_raises_profile_error():
@@ -338,7 +338,7 @@ def test_truncated_candidate_tag_raises_profile_error():
     meta.extend(pack("<BI", 0, 10) + b"0123456789")
     sections[1] = bytes(meta)
     with pytest.raises(ProfileError, match="Truncated candidate entry"):
-        vkp.read_vkp(_assemble(1, sections))
+        RankProfile.from_vkp(_assemble(1, sections))
 
 
 def test_pack_metadata_rejects_mismatched_candidate_count():
@@ -360,7 +360,7 @@ def test_pack_metadata_rejects_mismatched_candidate_count():
 def test_version_dispatch_checks_prefix_before_v1_header_length():
     future_prefix = vkp.PREFIX_STRUCT.pack(vkp.VKP_MAGIC, 2)
     with pytest.raises(ProfileError, match="Unsupported VKP format version"):
-        vkp.read_vkp(future_prefix)
+        PreferenceProfile.from_vkp(future_prefix)
 
     with pytest.raises(ValueError, match="Unsupported VKP write format version"):
         vkp.write_vkp(RankProfile()._matrix, None, format_version=2)
