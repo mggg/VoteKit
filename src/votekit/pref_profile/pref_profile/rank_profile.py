@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import csv
-import io
 import warnings
 from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
@@ -21,13 +19,9 @@ from votekit._df_schema import (
     WEIGHT_COLUMN,
 )
 from votekit.ballot import Ballot, RankBallot
-from votekit.constants import EMPTY_CANDIDATE_SET, EMPTY_VOTER_SET, END_OF_RANKING_SET
+from votekit.constants import EMPTY_VOTER_SET, END_OF_RANKING_SET
 from votekit.exceptions import ProfileError, TransformContractError
-from votekit.pref_profile.csv_utils import (
-    _parse_ballot_from_rank_csv,
-    _parse_profile_data_from_rank_csv,
-    _validate_rank_csv_format,
-)
+from votekit.pref_profile.io.csv import read_rank_csv, write_rank_csv
 from votekit.pref_profile.pref_profile._candidate_names import (
     _normalize_candidate_name,
     _normalize_unique_candidates,
@@ -67,7 +61,8 @@ def _normalize_rank_df_candidates(df: pd.DataFrame, context: str = "ranking cell
 
     Args:
         df (pd.DataFrame): Dataframe with ranking columns containing candidate sets.
-        context (str, optional): Source name used in validation errors. Defaults to "ranking cells".
+        context (str, optional): Source name used in validation errors. Defaults to "ranking
+            cells".
 
     Returns:
         pd.DataFrame: Copy of the dataframe with normalized candidate names in ranking columns.
@@ -125,12 +120,12 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
     """
     Store ranked ballots in a frozen profile backed by a RankMatrix, including when empty.
 
-    This specializes PreferenceProfile with RankMatrix and RankBallot. Shared candidate and
-    weight validation follows the PreferenceProfile contract.
+    This specializes PreferenceProfile with RankMatrix and RankBallot. Shared candidate and weight
+    validation follows the PreferenceProfile contract.
 
-    Candidates contains every candidate on a ballot of any weight, but candidates_cast contains only
-    the candidates ranked on positive-weight ballots. Candidate names and ballot structure are
-    validated regardless of weight.
+    Candidates contains every candidate on a ballot of any weight, but candidates_cast contains
+    only the candidates ranked on positive-weight ballots. Candidate names and ballot structure
+    are validated regardless of weight.
 
     Args:
         ballots (Sequence[Ballot], optional): Ranked ballots. Other ballot types are rejected.
@@ -234,10 +229,11 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             rank_ballot_data (dict[str, list]): Per-column ballot lists, updated in place.
             idx (int): Index of ballot.
             rank_ballot (RankBallot): Ballot.
-            candidates_cast (list[Candidate]): Candidates cast, updated in place.
-                Only positive-weight ballots contribute. Names can be strings or integers.
-            ranked_cands (list[Candidate]): Candidates on any ballot, updated in place. All ballots,
-                including zero-weight ballots, contribute. Names can be strings or integers.
+            candidates_cast (list[Candidate]): Candidates cast, updated in place. Only
+                positive-weight ballots contribute. Names can be strings or integers.
+            ranked_cands (list[Candidate]): Candidates on any ballot, updated in place. All
+                ballots, including zero-weight ballots, contribute. Names can be strings or
+                integers.
             num_ballots (int): Total number of ballots.
         """
 
@@ -285,10 +281,10 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             rank_ballot_data (dict[str, list]): Per-column ballot lists, updated in place.
             idx (int): Index of ballot.
             rank_ballot (RankBallot): Ballot.
-            candidates_cast (list[Candidate]): Candidates cast, updated in place.
-                Only positive-weight ballots contribute. Names can be strings or integers.
-            ranked_cands (list[Candidate]): Candidates ranked on any ballot, updated in place.
-                All ballots, including zero-weight ballots, contribute. Names can be strings or
+            candidates_cast (list[Candidate]): Candidates cast, updated in place. Only
+                positive-weight ballots contribute. Names can be strings or integers.
+            ranked_cands (list[Candidate]): Candidates ranked on any ballot, updated in place. All
+                ballots, including zero-weight ballots, contribute. Names can be strings or
                 integers.
             num_ballots (int): Total number of ballots.
         """
@@ -372,17 +368,17 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         Returns:
             tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]: Ranking dataframe,
-                candidates cast, and candidates ranked on any ballot.
-                Dataframe cells contain candidate sets; matrix construction assigns their IDs.
+                candidates cast, and candidates ranked on any ballot. Dataframe cells contain
+                candidate sets; matrix construction assigns their IDs.
 
         Raises:
             ProfileError: A ballot contains an undeclared candidate or exceeds a supplied maximum
                 ranking length.
         """
-        # `rank_ballot_data` sends {Weight, Voter Set} keys to a list to be
-        # indexed in the same order as the output df containing information
-        # for each ballot. So rank_ballot_data[<weight>][<index>] is the weight value for
-        # the ballot at index <index> in the df.
+        # `rank_ballot_data` sends {Weight, Voter Set} keys to a list to be indexed in the same
+        # order as the output df containing information for each ballot. So
+        # rank_ballot_data[<weight>][<index>] is the weight value for the ballot at index <index>
+        # in the df.
         num_ballots, rank_ballot_data = self.__init_rank_ballot_data(ballots)
 
         candidates_cast: list[Candidate] = []
@@ -406,8 +402,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
     def __validate_init_rank_df_params(self, df: pd.DataFrame) -> None:
         """
-        Validate that the correct params were passed to the init method when constructing
-        from a dataframe.
+        Validate that the correct params were passed to the init method when constructing from a
+        dataframe.
 
         Args:
             df (pd.DataFrame): Dataframe representation of ballots.
@@ -469,7 +465,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         Find candidates ranked on positive-weight dataframe rows, excluding tilde markers.
 
         Args:
-            df (pd.DataFrame): Profile dataframe with ranking columns of candidate sets and weights.
+            df (pd.DataFrame): Profile dataframe with ranking columns of candidate sets and
+                weights.
 
         Returns:
             tuple[Candidate, ...]: Distinct candidates in pseudo-lexicographic order when names
@@ -499,7 +496,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         Find candidates ranked on any dataframe row, including zero-weight rows, excluding tilde.
 
         Args:
-            df (pd.DataFrame): Profile dataframe with ranking columns of candidate sets and weights.
+            df (pd.DataFrame): Profile dataframe with ranking columns of candidate sets and
+                weights.
 
         Returns:
             tuple[Candidate, ...]: Distinct candidates in pseudo-lexicographic order when names
@@ -520,21 +518,23 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         self, df: pd.DataFrame
     ) -> tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]:
         """
-        Normalize a ranking dataframe and identify candidates on positive-weight rows and all rows.
+        Normalize a ranking dataframe and identify candidates on positive-weight rows and all
+        rows.
 
         An empty dataframe resets the profile's maximum ranking length to zero.
 
         Args:
-            df (pd.DataFrame): Profile dataframe with candidate-set ranking columns, shared columns,
-                and an index named Ballot Index.
+            df (pd.DataFrame): Profile dataframe with candidate-set ranking columns, shared
+                columns, and an index named Ballot Index.
 
         Returns:
             tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]: A copy with
-                normalized ranking sets, candidates cast, and candidates on any row.
-                Candidate-set IDs are encoded during matrix construction.
+                normalized ranking sets, candidates cast, and candidates on any row. Candidate-set
+                IDs are encoded during matrix construction.
 
         Raises:
-            ProfileError: Required construction parameters, columns, or the index name are invalid.
+            ProfileError: Required construction parameters, columns, or the index name are
+                invalid.
             TypeError: Ranking cells or candidate names have unsupported types.
             ValueError: Raw or normalized candidate names contain prohibited values or characters.
         """
@@ -567,9 +567,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         """
         The maximum number of candidates ranked on any ballot in the profile.
 
-        Can be longer than max_ranking_length if a ballot has ties.
-        E.g., a ballot that ranks two candidates tied for first and ranks no other candidates
-        has length 1, but ranks 2 candidates in total.
+        Can be longer than max_ranking_length if a ballot has ties. E.g., a ballot that ranks two
+        candidates tied for first and ranks no other candidates has length 1, but ranks 2
+        candidates in total.
         """
         return self._matrix.max_candidates_ranked()
 
@@ -578,8 +578,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         Materialize one ballot without constructing or caching the full ballot tuple.
 
         Args:
-            row (int): Positional row index, with negative indices counted from the end.
-                Source dataframe labels do not affect positional lookup.
+            row (int): Positional row index, with negative indices counted from the end. Source
+                dataframe labels do not affect positional lookup.
 
         Returns:
             RankBallot: Ballot with the stored weight and voters, including zero-weight rows.
@@ -649,12 +649,11 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         Apply a function to each ranking in the profile with some probability.
 
         ``row_transform_fn`` is called as ``row_transform_fn(row, rng)``. ``row`` is the ranking
-        given as a 1D array of candidate sets. ``rng`` is the random noise generator made from this
-        call's ``rng``. A deterministic function still accepts ``rng`` but ignores it. To pass extra
-        arguments to ``row_transform_fn``, curry them first.
+        given as a 1D array of candidate sets. ``rng`` is the random noise generator made from
+        this call's ``rng``. A deterministic function still accepts ``rng`` but ignores it. To
+        pass extra arguments to ``row_transform_fn``, curry them first.
 
-        For example,
-            profile.map(``functools.partial(row_transform_fn, candidate="A")``)
+        For example, profile.map(``functools.partial(row_transform_fn, candidate="A")``)
 
         You may edit and return the supplied row. If you return your own array, keep its contents
         stable until ``map()`` returns. If you reuse a work buffer, return ``buffer.copy()``.
@@ -664,8 +663,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         the function is applied to each group. If False, the function is applied to each unit of
         weight in the profile where each unit of weight is one voter.
 
-        ``per_voter_probability`` selects the voters to map, leaving the others unchanged.
-        A probability of 1 maps every row including zero-weight ballots. A probability of 0 returns
+        ``per_voter_probability`` selects the voters to map, leaving the others unchanged. A
+        probability of 1 maps every row including zero-weight ballots. A probability of 0 returns
         the profile unchanged. Otherwise, each voter is selected independently with the given
         probability. If a row's voter set is non-empty, the voter sets will be partitioned into
         selected and unselected voters.
@@ -675,8 +674,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         Candidate(s) added by ``row_transform_fn`` are appended to the profile's candidates.
 
         Args:
-            row_transform_fn (RankRowTransformFn): Function applied to each selected ranking of the
-                profile.
+            row_transform_fn (RankRowTransformFn): Function applied to each selected ranking of
+                the profile.
             per_voter_probability (float | Callable[[NDArray], float], optional): Probability that
                 each voter is mapped. A float applies to all voters. A callable is evaluated once
                 per ranking row. Defaults to 1.0.
@@ -692,23 +691,25 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         Raises:
             TypeError: Scalar probability is not a real number.
-            ValueError: Scalar probability lies outside [0, 1], or the probability function returns
-                a value outside [0, 1].
-            TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
-            ValueError: The function adds an invalid candidate name, such as "~", a name containing
-                ":", or a negative integer.
+            ValueError: Scalar probability lies outside [0, 1], or the probability function
+                returns a value outside [0, 1].
+            TypeError: The result adds a candidate that is a boolean, or is not a string or
+                integer.
+            ValueError: The function adds an invalid candidate name, such as "~", a name
+                containing ":", or a negative integer.
             ProfileError: The result adds a name reserved for ranking columns.
-            ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
+            ValueError: The result adds an unnormalized candidate name with surrounding
+                whitespace.
             ValueError: Profile has non-integral weights when voters are sampled or
                 ``apply_by_ballot_type`` is False.
             ValueError: A row's non-empty voter set does not match its weight when voters are
                 sampled or ``apply_by_ballot_type`` is False.
             TransformContractError: ``row_transform_fn`` is not a function that accepts ``row``
                 and ``rng``.
-            TransformContractError: ``row_transform_fn`` returns a ranking that is not a sequence of
-                candidate sets.
-            ValueError: A mapped ranking has an invalid candidate set or tilde following a candidate
-                set.
+            TransformContractError: ``row_transform_fn`` returns a ranking that is not a sequence
+                of candidate sets.
+            ValueError: A mapped ranking has an invalid candidate set or tilde following a
+                candidate set.
         """
 
         _validate_row_transform_fn(row_transform_fn)
@@ -821,9 +822,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         :class:`~votekit.pref_profile.profile_transform.ProfileTransform` for how transformed
         and unselected rows are combined.
 
-        ``per_voter_probability`` selects the voters to transform, leaving the others unchanged.
-        A probability of 1 transforms every ballot including zero-weight ballots. A probability of
-        0 returns the profile unchanged. Otherwise, each voter is selected independently with the
+        ``per_voter_probability`` selects the voters to transform, leaving the others unchanged. A
+        probability of 1 transforms every ballot including zero-weight ballots. A probability of 0
+        returns the profile unchanged. Otherwise, each voter is selected independently with the
         given probability. If a row's voter set is non-empty, the voter sets will be partitioned
         into selected and unselected voters.
 
@@ -847,13 +848,15 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         Raises:
             TypeError: Scalar probability is not a real number.
-            ValueError: Scalar probability lies outside [0, 1], or the probability function returns
-                a value outside [0, 1].
-            TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
+            ValueError: Scalar probability lies outside [0, 1], or the probability function
+                returns a value outside [0, 1].
+            TypeError: The result adds a candidate that is a boolean, or is not a string or
+                integer.
             ValueError: The transform adds an invalid candidate name, such as "~", a name
                 containing ":", or a negative integer.
             ProfileError: The result adds a name reserved for ranking columns.
-            ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
+            ValueError: The result adds an unnormalized candidate name with surrounding
+                whitespace.
             ValueError: The result has duplicate candidates.
             ValueError: Profile has non-integral weights when voters are sampled.
             ValueError: A row's non-empty voter set does not match its weight when voters are
@@ -924,7 +927,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             if max_candidates_ranked > transformed_matrix.num_ranking_positions:
                 transformed_matrix = transformed_matrix._pad_rankings(max_candidates_ranked)
 
-        # the profile is already valid, so only the candidates profile_transform returns are checked
+        # the profile is already valid, so only the candidates profile_transform returns are
+        # checked
         if len(set(transformed_matrix.candidates)) != len(transformed_matrix.candidates):
             raise ValueError(
                 "Candidates must be unique. Two or more candidates have the same identity after"
@@ -967,8 +971,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
         Args:
             row (pd.Series): A row of ``to_df()``, or any mapping from the ranking columns to sets
-                or frozensets of candidates, including trailing ``frozenset({"~"})`` padding. Other
-                entries, such as Weight and Voter Set, are ignored.
+                or frozensets of candidates, including trailing ``frozenset({"~"})`` padding.
+                Other entries, such as Weight and Voter Set, are ignored.
 
         Returns:
             pd.Index: Ballot Index of each ballot with exactly this ranking, in profile order.
@@ -999,8 +1003,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         """
         Combine equal rankings in first-appearance order, summing weights and unioning voters.
 
-        Declared candidates and the ranking limit are preserved. Ballot indices reset to a
-        default index. Fraction sums remain exact; float sums use NumPy accumulation.
+        Declared candidates and the ranking limit are preserved. Ballot indices reset to a default
+        index. Fraction sums remain exact; float sums use NumPy accumulation.
 
         Returns:
             RankProfile: New profile with one ballot per distinct ranking.
@@ -1049,114 +1053,6 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
 
     __repr__ = __str__
 
-    def __to_rank_csv_header(
-        self, candidate_mapping: dict[Candidate, str], include_voter_set: bool
-    ) -> list[list]:
-        """
-        Construct the header rows for the PrefProfile a custom CSV format.
-
-        Args:
-            candidate_mapping (dict[Candidate, str]): Mapping of candidate to ID.
-                Candidates can be strings, integers, or mix of both.
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-        """
-        header = [
-            ["VoteKit RankProfile", "v2"],
-            ["Candidates"],
-            [
-                f"({str(c)}:{type(c).__name__}:{cand_label})"
-                for c, cand_label in candidate_mapping.items()
-            ],
-        ]
-        header += [["Max Ranking Length"], [str(self.max_ranking_length)]]
-        header += [["Includes Voter Set"], [str(include_voter_set)]]
-        header += [["="] * 10]
-
-        return header
-
-    def __to_rank_csv_ranking_list(
-        self, rank_ballot: RankBallot, candidate_mapping: dict[Candidate, str]
-    ) -> list:
-        """
-        Create the list of ranking data for a ballot in the profile.
-
-        Args:
-            rank_ballot (RankBallot): Ballot.
-            candidate_mapping (dict[Candidate, str]): Mapping candidate names to IDs.
-                Candidates can be strings, integers, or mix of both.
-
-        """
-        assert self.max_ranking_length is not None
-
-        if rank_ballot.ranking is not None:
-            ranking_list = [
-                (
-                    set([candidate_mapping[c] for c in cand_set])
-                    if cand_set != EMPTY_CANDIDATE_SET
-                    else "{}"
-                )
-                for cand_set in rank_ballot.ranking
-            ]
-            if len(ranking_list) != self.max_ranking_length:
-                ranking_list += [""] * (self.max_ranking_length - len(ranking_list))
-
-            return ranking_list
-
-        return [""] * self.max_ranking_length
-
-    def __to_rank_csv_ballot_row(
-        self,
-        ballot: RankBallot,
-        include_voter_set: bool,
-        candidate_mapping: dict[Candidate, str],
-        weight_precision: int,
-    ) -> list[list]:
-        """
-        Create the row for a ballot in the profile.
-
-        Args:
-            ballot (Ballot): Ballot.
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-            candidate_mapping (dict[Candidate, int]): Mapping candidate names to
-                integers. Candidates can be strings, integers, or mix of both.
-            weight_precision (int): Number of decimals to round float weights to.
-
-        """
-        row = self.__to_rank_csv_ranking_list(ballot, candidate_mapping)
-        row += ["&"]
-
-        row += [round(ballot.weight, weight_precision), "&"]
-
-        if include_voter_set:
-            row += [v for v in sorted(ballot.voter_set)]
-
-        return row
-
-    def __to_rank_csv_data_column_names(
-        self, include_voter_set: bool, candidate_mapping: dict[Candidate, str]
-    ) -> list:
-        """
-        Create the data column header.
-
-        Args:
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-            candidate_mapping (dict[Candidate, str]): Maps candidate names to
-                prefixes. Candidates can be strings, integers, or mix of both.
-        """
-        data_col_names = list(self._matrix.ranking_columns)
-        # NOTE: CSV layout puts Weight before Voter Set, the reverse of df. CSV does not affect the
-        # df column order. Don't reorder here: from_csv reads Weight by position, so existing CSVs
-        # will break if the order is changed.
-        data_col_names += ["&", WEIGHT_COLUMN, "&"]
-
-        if include_voter_set:
-            data_col_names += [VOTER_SET_COLUMN]
-
-        return data_col_names
-
     def to_csv(
         self,
         fpath: str | PathLike | Path | None = None,
@@ -1164,104 +1060,55 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         weight_precision: int = 2,
     ) -> str | None:
         """
-        Saves PreferenceProfile to a custom CSV format.
+        Export a ranked profile in VoteKit CSV format.
+
+        The file records the declared candidates and maximum ranking length. Tied candidates share
+        a ranking position. An empty position within a ranking is distinct from the padding after
+        its last position.
 
         Args:
-            fpath (str | PathLike | Path | None, optional): Path to the saved csv. If None,
-                returns the CSV content as a string instead of writing to disk. Defaults to None.
-            include_voter_set (bool, optional): Whether or not to include the voter set of each
-                ballot. Defaults to False.
-            weight_precision (int): Number of decimals to round float weights to. Defaults to 2.
+            fpath (str | PathLike | Path | None, optional): Destination for the UTF-8 file. An
+                existing file is replaced only after the write succeeds. Defaults to None, which
+                returns the CSV as text.
+            include_voter_set (bool, optional): Write each ballot's voter names in sorted order.
+                Defaults to False, so imported ballots have empty voter sets.
+            weight_precision (int, optional): Decimal places to retain when rounding ballot
+                weights. Defaults to 2. Rounding each ballot can change the total weight.
 
         Returns:
-            str | None: The CSV content as a string when ``fpath`` is None, otherwise None.
+            str | None: CSV text when ``fpath`` is None, otherwise None.
 
         Raises:
-            ProfileError: Cannot write a profile with no ballots to a csv.
-            ValueError: File path must be provided.
+            ProfileError: The profile has no ballots.
+            ValueError: The path is empty, the destination exists but is not a regular file, or
+                the profile stores weights as ``Fraction`` values.
         """
-        if fpath is not None and str(fpath) == "":
-            raise ValueError("File path must be provided.")
-
-        if len(self.ballots) == 0:
-            raise ProfileError("Cannot write a profile with no ballots to a csv.")
-
-        if self._matrix.voter_weight_data.has_fraction_weights:
-            raise ValueError(
-                "RankProfile CSV does not support rational weights. Convert a copied profile "
-                "to float first if a lossy export is acceptable."
-            )
-
-        candidate_mapping = {c: str(i) for i, c in enumerate(self.candidates)}
-
-        header = self.__to_rank_csv_header(candidate_mapping, include_voter_set)
-        data_col_names = self.__to_rank_csv_data_column_names(include_voter_set, candidate_mapping)
-        ballot_rows = [
-            self.__to_rank_csv_ballot_row(b, include_voter_set, candidate_mapping, weight_precision)
-            for b in self.ballots
-        ]
-        rows = header + [data_col_names] + ballot_rows
-
-        if fpath is None:
-            sio = io.StringIO(newline="")
-            writer = csv.writer(sio)
-            writer.writerows(rows)
-            return sio.getvalue()
-
-        with open(
-            str(fpath),
-            "w",
-            newline="",
-            encoding="utf-8",
-        ) as csvfile:
-            writer = csv.writer(csvfile)
-            writer.writerows(rows)
-        return None
+        return write_rank_csv(
+            self, fpath, include_voter_set=include_voter_set, weight_precision=weight_precision
+        )
 
     @classmethod
     def from_csv(cls, fpath: str | PathLike | Path) -> Self:
         """
-        Load a ranked profile from the CSV format produced by ``to_csv``.
+        Load a ranked profile from a VoteKit CSV file.
+
+        The header supplies the maximum ranking length, even when every ballot is shorter. Legacy
+        files store candidate names as strings. Version 2 distinguishes integer candidates from
+        string candidates.
 
         Args:
-            fpath (str | PathLike | Path): Path to csv.
+            fpath (str | PathLike | Path): Path to a UTF-8 file in the format produced by
+                ``to_csv``. Save any returned CSV text to a file before loading it.
 
         Returns:
-            Self: Profile constructed using the class this method is called on.
+            Self: A profile with the declared candidates and ballots in file order.
 
         Raises:
-            ValueError: If csv is improperly formatted for VoteKit.
-            ProfileError: If the loaded ballots or candidates violate profile constraints.
-
+            ValueError: The file does not match the VoteKit ranked CSV format.
+            ProfileError: The loaded ballots or candidates violate profile constraints.
         """
-        with open(str(fpath), "r") as file:
-            reader = csv.reader(file)
-            csv_data = list(reader)
-
-        _validate_rank_csv_format(csv_data)
-
-        (
-            inv_candidate_mapping,
-            max_ranking_length,
-            includes_voter_set,
-            break_indices,
-        ) = _parse_profile_data_from_rank_csv(csv_data)
-
-        ballots = [
-            _parse_ballot_from_rank_csv(
-                row,
-                includes_voter_set,
-                break_indices,
-                inv_candidate_mapping,
-            )
-            for row in csv_data[9:]
-        ]
-
-        return cls(
-            ballots=tuple(ballots),
-            candidates=tuple(inv_candidate_mapping.values()),
-            max_ranking_length=max_ranking_length,
-        )
+        ballots, candidates, max_ranking_length = read_rank_csv(fpath)
+        return cls(ballots=ballots, candidates=candidates, max_ranking_length=max_ranking_length)
 
     # Need the classmethod so that CleanedRankProfile returns a CleanedRankProfile instance
     @classmethod
@@ -1322,8 +1169,8 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             weights (NDArray): One replacement weight per ballot, in source row order.
 
         Returns:
-            RankProfile: Plain rank profile with owned weights, the same candidates, and recomputed
-                totals and candidates cast.
+            RankProfile: Plain rank profile with owned weights, the same candidates, and
+                recomputed totals and candidates cast.
 
         Raises:
             ProfileError: Replacement weights are invalid.

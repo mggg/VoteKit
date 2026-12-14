@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import csv
-import io
 from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
 from numbers import Real
@@ -20,12 +18,10 @@ from votekit._df_schema import (
 from votekit.ballot import Ballot, ScoreBallot
 from votekit.constants import EMPTY_VOTER_SET
 from votekit.exceptions import ProfileError, TransformContractError
-from votekit.pref_profile.csv_utils import (
-    _parse_ballot_from_score_csv,
-    _parse_profile_data_from_score_csv,
-    _validate_score_csv_format,
+from votekit.pref_profile.io.csv import read_score_csv, write_score_csv
+from votekit.pref_profile.pref_profile._candidate_names import (
+    _normalize_unique_candidates,
 )
-from votekit.pref_profile.pref_profile._candidate_names import _normalize_unique_candidates
 from votekit.pref_profile.pref_profile.preference_profile import PreferenceProfile
 from votekit.pref_profile.profile_matrix import ScoreMatrix
 from votekit.pref_profile.profile_matrix.score_matrix import _concatenate_score_matrices
@@ -45,7 +41,7 @@ from votekit.pref_profile.profile_transform.transform_utils import (
     _validate_one_voter_per_unit_weight,
 )
 from votekit.pref_profile.utils import _subtract_score_profiles, _sum_score_profiles
-from votekit.types import Candidate, Numeric
+from votekit.types import Candidate
 from votekit.utils import _validate_candidate_names, sort_candidates_pseudo_lexicographically
 
 
@@ -57,7 +53,8 @@ def _normalize_score_df_candidates(
 
     Args:
         df (pd.DataFrame): Dataframe with candidate-labelled score columns and shared columns.
-        context (str, optional): Source name used in validation errors. Defaults to "score columns".
+        context (str, optional): Source name used in validation errors. Defaults to "score
+            columns".
 
     Returns:
         pd.DataFrame: Copy with normalized candidate-column names in their original order.
@@ -81,16 +78,17 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
     """
     Store scored ballots with nonnegative scores and matrix-owned storage.
 
-    Unscored candidates receives a score of zero, the same as candidates given a score of zero.
-    So that a ballot read from the profile has a score for every candidate. Candidates contains
-    every candidate on a ballot regardless of weight or score, but candidates_cast contains only
-    candidates with positive scores on positive-weight ballots.
+    Unscored candidates receive a score of zero; explicit zeros remain scored entries. Both denote
+    a candidate that received zero points so they are not distinguished. Every candidate has a
+    score column, so a ballot read from the profile has a score for every candidate, including
+    zeros. Candidates contains every candidate on a ballot regardless of weight or score, but
+    candidates_cast contains only candidates with positive scores on positive-weight ballots.
 
     Construction raises ValueError for negative scores, including scores on zero-weight ballots;
     election-specific limits are validated separately.
 
-    This specializes PreferenceProfile with ScoreMatrix and ScoreBallot. Even an empty profile
-    has a score matrix. Its max_ranking_length attribute is always None.
+    This specializes PreferenceProfile with ScoreMatrix and ScoreBallot. Even an empty profile has
+    a score matrix. Its max_ranking_length attribute is always None.
 
     Candidate names and ballot structure are validated regardless of weight.
 
@@ -99,9 +97,10 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             Defaults to empty tuple.
         candidates (Sequence[Candidate], optional): Declared candidates. Defaults to empty tuple,
             which infers candidates from all ballots. Required for a nonempty dataframe.
-        max_ranking_length (int | None, optional): Unused compatibility argument. Defaults to None.
-        df (pd.DataFrame, optional): Score ballot dataframe, supplied instead of ballots.
-            Defaults to an empty dataframe.
+        max_ranking_length (int | None, optional): Unused compatibility argument. Defaults to
+            None.
+        df (pd.DataFrame, optional): Score ballot dataframe, supplied instead of ballots. Defaults
+            to an empty dataframe.
     """
 
     def __new__(cls, **kwargs) -> Self:
@@ -172,11 +171,11 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 Dictionary keys represent the column names.
             idx (int): Index of ballot.
             ballot (ScoreBallot): Ballot.
-            candidates_cast (list[Candidate]): Candidates cast, updated in place.
-                Only positive-weight ballots contribute. Names can be strings or integers.
+            candidates_cast (list[Candidate]): Candidates cast, updated in place. Only
+                positive-weight ballots contribute. Names can be strings or integers.
             num_ballots (int): Total number of ballots.
-            seen_candidates (list[Candidate]): Encountered candidates, updated in place.
-                Starts with declared candidates and appends new candidates in encounter order.
+            seen_candidates (list[Candidate]): Encountered candidates, updated in place. Starts
+                with declared candidates and appends new candidates in encounter order.
         """
         if ballot.scores is None:
             return
@@ -209,12 +208,12 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Args:
             score_ballot_data (dict[Candidate, list]): Per-column ballot lists, updated in place.
-                Dictionary keys represent the column names.
-                Candidates can be strings, integers, or mix of both.
+                Dictionary keys represent the column names. Candidates can be strings, integers,
+                or mix of both.
             idx (int): Index of ballot.
             ballot (ScoreBallot): Ballot.
-            candidates_cast (list[Candidate]): Candidates cast, updated in place.
-                Only positive-weight ballots contribute. Names can be strings or integers.
+            candidates_cast (list[Candidate]): Candidates cast, updated in place. Only
+                positive-weight ballots contribute. Names can be strings or integers.
             num_ballots (int): Total number of ballots.
             seen_candidates (list[Candidate]): Candidates encountered so far, in column order.
         """
@@ -243,8 +242,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
             ballots (Sequence[ScoreBallot]): Ballots in dataframe row order.
 
         Returns:
-            tuple[int, dict[str | int, list]]: Ballot count and allocated column lists.
-                Declared candidate columns begin with 0 for unscored entries.
+            tuple[int, dict[str | int, list]]: Ballot count and allocated column lists. Declared
+                candidate columns begin with 0 for unscored entries.
         """
         num_ballots = len(ballots)
 
@@ -268,17 +267,17 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         Create a pandas dataframe from the ballot data.
 
         Args:
-            score_ballot_data (dict[str | int, list]): Per-column ballot lists keyed by candidate or
-                shared-column name.
-            candidates_cast (list[Candidate]): Candidates on positive-weight ballots.
-                Candidates can be strings, integers, or mix of both.
-            seen_candidates (list[Candidate]): Candidates in column order.
-                Candidates can be strings, integers, or mix of both.
+            score_ballot_data (dict[str | int, list]): Per-column ballot lists keyed by candidate
+                or shared-column name.
+            candidates_cast (list[Candidate]): Candidates on positive-weight ballots. Candidates
+                can be strings, integers, or mix of both.
+            seen_candidates (list[Candidate]): Candidates in column order. Candidates can be
+                strings, integers, or mix of both.
 
         Returns:
-            pd.DataFrame: Candidate-labelled scores, followed by Voter Set and Weight.
-                Columns follow declared candidate order, or pseudo-lexicographic order when
-                candidates are inferred from ballots.
+            pd.DataFrame: Candidate-labelled scores, followed by Voter Set and Weight. Columns
+                follow declared candidate order, or pseudo-lexicographic order when candidates are
+                inferred from ballots.
         """
         df = pd.DataFrame(score_ballot_data)
         temp_col_order = [
@@ -311,16 +310,17 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Returns:
             tuple[pd.DataFrame, tuple[Candidate, ...], tuple[Candidate, ...]]: Score dataframe,
-                candidates cast, and candidates on any ballot. Declared candidate order is retained;
-                otherwise columns use pseudo-lexicographic order.
+                candidates cast, and candidates on any ballot. Declared candidate order is
+                retained; otherwise columns use pseudo-lexicographic order.
 
         Raises:
-            ProfileError: A ballot scores a candidate outside an explicitly supplied candidate list.
+            ProfileError: A ballot scores a candidate outside an explicitly supplied candidate
+                list.
         """
-        # `score_ballot_data` sends {Weight, Voter Set} keys to a list to be
-        # indexed in the same order as the output df containing information
-        # for each ballot. So ballot_data[<weight>][<index>] is the weight value for
-        # the ballot at index <index> in the df.
+        # `score_ballot_data` sends {Weight, Voter Set} keys to a list to be indexed in the same
+        # order as the output df containing information for each ballot. So
+        # ballot_data[<weight>][<index>] is the weight value for the ballot at index <index> in
+        # the df.
         num_ballots, score_ballot_data = self.__init_score_ballot_data(ballots)
 
         candidates_cast: list[Candidate] = []
@@ -345,8 +345,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
     def __validate_init_score_df_params(self, df: pd.DataFrame) -> None:
         """
-        Validate that the correct params were passed to the init method when constructing
-        from a dataframe.
+        Validate that the correct params were passed to the init method when constructing from a
+        dataframe.
 
         Args:
             df (pd.DataFrame): Dataframe representation of ballots.
@@ -396,8 +396,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         candidates_cast: set[Candidate] = set()
         cand_cols = df.columns.difference([VOTER_SET_COLUMN, WEIGHT_COLUMN])
         positive = df.loc[mask, list(cand_cols)].gt(0).any()
-        # .any() applies along the columns, so we get a boolean series where the
-        # value is True the candidate has any positive score the column
+        # .any() applies along the columns, so we get a boolean series where the value is True the
+        # candidate has any positive score the column
         candidates_cast |= set(positive[positive].index)
         try:
             candidates_cast_list = sort_candidates_pseudo_lexicographically(candidates_cast)
@@ -447,12 +447,12 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         Materialize one ballot without constructing or caching the full ballot tuple.
 
         Args:
-            row (int): Positional row index, with negative indices counted from the end.
-                Source dataframe labels do not affect positional lookup.
+            row (int): Positional row index, with negative indices counted from the end. Source
+                dataframe labels do not affect positional lookup.
 
         Returns:
-            ScoreBallot: Ballot with the stored weight and voters, including zero-weight rows.
-                The ballot has a score for every candidate, including zeros.
+            ScoreBallot: Ballot with the stored weight and voters, including zero-weight rows. The
+                ballot has a score for every candidate, including zeros.
 
         Raises:
             IndexError: The row is outside the profile.
@@ -522,23 +522,22 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         ``row_transform_fn`` is called as ``row_transform_fn(row, rng)``. ``row`` is the ballot's
         scores given as a 1D float array, one score per score column of ``to_df()``, with 0 for
-        unscored candidates. ``rng`` is the random noise generator made from this call's ``rng``. A
-        deterministic function still accepts ``rng`` but ignores it. To pass extra arguments to
+        unscored candidates. ``rng`` is the random noise generator made from this call's ``rng``.
+        A deterministic function still accepts ``rng`` but ignores it. To pass extra arguments to
         ``row_transform_fn``, curry them first.
 
-        For example,
-            ``profile.map(functools.partial(row_transform_fn, candidate="A"))``
+        For example, ``profile.map(functools.partial(row_transform_fn, candidate="A"))``
 
         You may edit and return the supplied row. If you return your own array, keep its contents
         stable until ``map()`` returns. If you reuse a work buffer, return ``buffer.copy()``.
 
         The ``row_transform_fn`` can be applied per ballot type or per voter. If
-        ``apply_by_ballot_type`` is True, the profile's ballots are grouped by their scores and the
-        function is applied to each group. If False, the function is applied to each unit of
+        ``apply_by_ballot_type`` is True, the profile's ballots are grouped by their scores and
+        the function is applied to each group. If False, the function is applied to each unit of
         weight in the profile where each unit of weight is one voter.
 
-        ``per_voter_probability`` selects the voters to map, leaving the others unchanged.
-        A probability of 1 maps every row including zero-weight ballots. A probability of 0 returns
+        ``per_voter_probability`` selects the voters to map, leaving the others unchanged. A
+        probability of 1 maps every row including zero-weight ballots. A probability of 0 returns
         the profile unchanged. Otherwise, each voter is selected independently with the given
         probability. If a row's voter set is non-empty, the voter sets will be partitioned into
         selected and unselected voters.
@@ -564,8 +563,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Raises:
             TypeError: Scalar probability is not a real number.
-            ValueError: Scalar probability lies outside [0, 1], or the probability function returns
-                a value outside [0, 1].
+            ValueError: Scalar probability lies outside [0, 1], or the probability function
+                returns a value outside [0, 1].
             ValueError: Profile has non-integral weights when voters are sampled or
                 ``apply_by_ballot_type`` is False.
             ValueError: A row's non-empty voter set does not match its weight when voters are
@@ -667,9 +666,9 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         :class:`~votekit.pref_profile.profile_transform.ProfileTransform` for how transformed
         and unselected rows are combined.
 
-        ``per_voter_probability`` selects the voters to transform, leaving the others unchanged.
-        A probability of 1 transforms every ballot including zero-weight ballots. A probability of
-        0 returns the profile unchanged. Otherwise, each voter is selected independently with the
+        ``per_voter_probability`` selects the voters to transform, leaving the others unchanged. A
+        probability of 1 transforms every ballot including zero-weight ballots. A probability of 0
+        returns the profile unchanged. Otherwise, each voter is selected independently with the
         given probability. If a row's voter set is non-empty, the voter sets will be partitioned
         into selected and unselected voters.
 
@@ -692,13 +691,15 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
         Raises:
             TypeError: Scalar probability is not a real number.
-            ValueError: Scalar probability lies outside [0, 1], or the probability function returns
-                a value outside [0, 1].
-            TypeError: The result adds a candidate that is a boolean, or is not a string or integer.
+            ValueError: Scalar probability lies outside [0, 1], or the probability function
+                returns a value outside [0, 1].
+            TypeError: The result adds a candidate that is a boolean, or is not a string or
+                integer.
             ValueError: The transform adds an invalid candidate name, such as "~", a name
                 containing ":", or a negative integer.
             ProfileError: The result adds a name reserved for ranking columns.
-            ValueError: The result adds an unnormalized candidate name with surrounding whitespace.
+            ValueError: The result adds an unnormalized candidate name with surrounding
+                whitespace.
             ValueError: The result has duplicate candidates.
             ValueError: Profile has non-integral weights when voters are sampled.
             ValueError: A row's non-empty voter set does not match its weight when voters are
@@ -764,7 +765,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
                 f"profile_transform must return a ScoreMatrix, got {type(transformed_matrix)}."
             )
 
-        # the profile is already valid, so only the candidates profile_transform returns are checked
+        # the profile is already valid, so only the candidates profile_transform returns are
+        # checked
         if len(set(transformed_matrix.candidates)) != len(transformed_matrix.candidates):
             raise ValueError(
                 "All candidates must be unique. Two or more candidates have the same identity after"
@@ -827,9 +829,8 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         Combine equal scores in first-appearance order, summing weights and unioning voters.
 
         Declared candidates and score-column order are preserved. Ballot indices reset to a
-        default index. Fraction sums remain exact; float sums use NumPy accumulation.
-        An unscored candidate is treated as scored 0, so ``{A: 1}`` and ``{A: 1, B: 0}`` are
-        grouped together.
+        default index. Fraction sums remain exact; float sums use NumPy accumulation. An unscored
+        candidate is treated as scored 0, so ``{A: 1}`` and ``{A: 1, B: 0}`` are grouped together.
 
         Returns:
             ScoreProfile: New profile with one ballot per distinct score row.
@@ -870,102 +871,6 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
 
     __repr__ = __str__
 
-    def __to_score_csv_header(
-        self, candidate_mapping: dict[Candidate, str], include_voter_set: bool
-    ) -> list[list]:
-        """
-        Construct the header rows for the PrefProfile a custom CSV format.
-
-        Args:
-            candidate_mapping (dict[Candidate, str]): Candidate name mapped to integer IDs.
-                integer IDs are cast to strings for csv.
-                Candidates can be strings, integers, or mix of both.
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-        """
-        header = [
-            ["VoteKit ScoreProfile", "v2"],
-            ["Candidates"],
-            [
-                f"({c}:{type(c).__name__}:{cand_label})"
-                for c, cand_label in candidate_mapping.items()
-            ],
-        ]
-        header += [["Includes Voter Set"], [str(include_voter_set)]]
-        header += [["="] * 10]
-
-        return header
-
-    def __to_score_csv_score_list(self, score_ballot: ScoreBallot) -> list[float | str]:
-        """
-        Create CSV score cells in declared candidate order.
-
-        Args:
-            score_ballot (ScoreBallot): Ballot to export.
-
-        Returns:
-            list[float | str]: Score cells in declared candidate order; each candidate has a
-                positive score or 0.
-        """
-        if score_ballot.scores is not None:
-            return [score_ballot.scores[c] for c in self.candidates]
-
-        return [""] * len(self.candidates)
-
-    def __to_score_csv_ballot_row(
-        self,
-        score_ballot: ScoreBallot,
-        include_voter_set: bool,
-        weight_precision: int,
-    ) -> list[Numeric | str]:
-        """
-        Create the row for a ballot in the profile.
-
-        Args:
-            score_ballot (ScoreBallot): Ballot.
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-            weight_precision (int): Number of decimals to round float weights to.
-
-        Returns:
-            list[Numeric | str]: CSV cells containing scores, weight, separators, and optional
-                voter names.
-        """
-        row: list[Numeric | str] = [
-            *self.__to_score_csv_score_list(score_ballot),
-            "&",
-            round(score_ballot.weight, weight_precision),
-            "&",
-        ]
-
-        if include_voter_set:
-            row += [v for v in sorted(score_ballot.voter_set)]
-
-        return row
-
-    def __to_score_csv_data_column_names(
-        self, include_voter_set: bool, candidate_mapping: dict[Candidate, str]
-    ) -> list:
-        """
-        Create the data column header.
-
-        Args:
-            include_voter_set (bool): Whether or not to include the voter set of each
-                ballot.
-            candidate_mapping (dict[Candidate, str]): Maps candidate names to IDs.
-                Candidates can be strings, integers, or mix of both.
-        """
-        data_col_names = [f"{cand_label}" for cand_label in candidate_mapping.values()]
-        # NOTE: CSV layout puts Weight before Voter Set, the reverse of df. CSV does not affect the
-        # df column order. Don't reorder here: from_csv reads Weight by position, so existing CSVs
-        # will break if the order is changed.
-        data_col_names += ["&", WEIGHT_COLUMN, "&"]
-
-        if include_voter_set:
-            data_col_names += [VOTER_SET_COLUMN]
-
-        return data_col_names
-
     def to_csv(
         self,
         fpath: str | PathLike | Path | None = None,
@@ -973,104 +878,54 @@ class ScoreProfile(PreferenceProfile[ScoreMatrix, ScoreBallot]):
         weight_precision: int = 2,
     ) -> str | None:
         """
-        Saves PreferenceProfile to a custom CSV format.
+        Export a scored profile in VoteKit CSV format.
+
+        Each declared candidate has a score column. On import, a blank cell and an explicit zero
+        both give the candidate a score of zero.
 
         Args:
-            fpath (str | PathLike | Path | None, optional): Path to the saved csv. If None,
-                returns the CSV content as a string instead of writing to disk. Defaults to None.
-            include_voter_set (bool, optional): Whether or not to include the voter set of each
-                ballot. Defaults to False.
-            weight_precision (int): Number of decimals to round float weights to. Defaults to 2.
+            fpath (str | PathLike | Path | None, optional): Destination for the UTF-8 file. An
+                existing file is replaced only after the write succeeds. Defaults to None, which
+                returns the CSV as text.
+            include_voter_set (bool, optional): Write each ballot's voter names in sorted order.
+                Defaults to False, so imported ballots have empty voter sets.
+            weight_precision (int, optional): Decimal places to retain when rounding ballot
+                weights. Defaults to 2. Rounding each ballot can change the total weight.
 
         Returns:
-            str | None: The CSV content as a string when ``fpath`` is None, otherwise None.
+            str | None: CSV text when ``fpath`` is None, otherwise None.
 
         Raises:
-            ProfileError: Cannot write a profile with no ballots to a csv.
-            ValueError: The file path is empty or the profile contains Fraction weights.
+            ProfileError: The profile has no ballots.
+            ValueError: The path is empty, the destination exists but is not a regular file, or
+                the profile stores weights as ``Fraction`` values.
         """
-        if fpath is not None and str(fpath) == "":
-            raise ValueError("File path must be provided.")
-
-        if len(self.ballots) == 0:
-            raise ProfileError("Cannot write a profile with no ballots to a csv.")
-
-        if self._matrix.voter_weight_data.has_fraction_weights:
-            raise ValueError(
-                "ScoreProfile CSV does not support rational weights. Convert a copied profile "
-                "to float first if a lossy export is acceptable."
-            )
-
-        candidate_mapping = {c: str(i) for i, c in enumerate(self.candidates)}
-
-        header = self.__to_score_csv_header(candidate_mapping, include_voter_set)
-        data_col_names = self.__to_score_csv_data_column_names(include_voter_set, candidate_mapping)
-        ballot_rows = [
-            self.__to_score_csv_ballot_row(b, include_voter_set, weight_precision)
-            for b in self.ballots
-        ]
-        rows = header + [data_col_names] + ballot_rows
-
-        if fpath is None:
-            sio = io.StringIO(newline="")
-            writer = csv.writer(sio)
-            writer.writerows(rows)
-            return sio.getvalue()
-
-        with open(
-            str(fpath),
-            "w",
-            newline="",
-            encoding="utf-8",
-        ) as csvfile:
-            writer = csv.writer(csvfile)
-            writer.writerows(rows)
-        return None
+        return write_score_csv(
+            self, fpath, include_voter_set=include_voter_set, weight_precision=weight_precision
+        )
 
     @classmethod
     def from_csv(cls, fpath: str | PathLike | Path) -> Self:
         """
-        Load a score profile from the CSV format produced by ``to_csv``.
+        Load a scored profile from a VoteKit CSV file.
 
-        Blank score cells are read as 0, the same as numeric zeros.
+        Blank score cells and numeric zeros both give the candidate a score of zero. Legacy files
+        store candidate names as strings. Version 2 distinguishes integer candidates from string
+        candidates.
 
         Args:
-            fpath (str | PathLike | Path): Path to csv.
+            fpath (str | PathLike | Path): Path to a UTF-8 file in the format produced by
+                ``to_csv``. Save any returned CSV text to a file before loading it.
 
         Returns:
-            Self: Profile constructed using the class this method is called on.
+            Self: A profile with the declared candidates and ballots in file order.
 
         Raises:
-            ValueError: If csv is improperly formatted for VoteKit.
-            ProfileError: If the loaded ballots or candidates violate profile constraints.
-
+            ValueError: The file does not match the VoteKit scored CSV format.
+            ProfileError: The loaded ballots or candidates violate profile constraints.
         """
-        with open(str(fpath), "r") as file:
-            reader = csv.reader(file)
-            csv_data = list(reader)
-
-        _validate_score_csv_format(csv_data)
-
-        (
-            inv_candidate_mapping,
-            includes_voter_set,
-            break_indices,
-        ) = _parse_profile_data_from_score_csv(csv_data)
-
-        ballots = [
-            _parse_ballot_from_score_csv(
-                row,
-                includes_voter_set,
-                break_indices,
-                inv_candidate_mapping,
-            )
-            for row in csv_data[7:]
-        ]
-
-        return cls(
-            ballots=tuple(ballots),
-            candidates=tuple(inv_candidate_mapping.values()),
-        )
+        ballots, candidates = read_score_csv(fpath)
+        return cls(ballots=ballots, candidates=candidates)
 
     @staticmethod
     def _from_matrix(matrix: ScoreMatrix) -> ScoreProfile:

@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import os
-import pickle
-import urllib.request
 import warnings
 from collections.abc import Iterator, Sequence
 from functools import cached_property
@@ -15,6 +12,7 @@ import pandas as pd
 from votekit._df_schema import RANKING_COLUMN_PREFIX
 from votekit.ballot import Ballot, RankBallot, ScoreBallot
 from votekit.exceptions import ProfileError
+from votekit.pref_profile.io.pickle import read_pickle_from_path_or_url, write_pickle
 from votekit.pref_profile.pref_profile._candidate_names import _normalize_unique_candidates
 from votekit.pref_profile.profile_matrix import ProfileMatrix
 from votekit.pref_profile.profile_matrix.shared_data import _sum_ballot_weights
@@ -35,18 +33,18 @@ def _infer_profile_type(
     """
     Select the profile type for a direct PreferenceProfile construction.
 
-    A dataframe with a ranking-prefixed column selects RankProfile; other dataframes
-    select ScoreProfile. Without a dataframe, all ballots must have the same type.
-    Empty inputs retain the base PreferenceProfile type.
+    A dataframe with a ranking-prefixed column selects RankProfile; other dataframes select
+    ScoreProfile. Without a dataframe, all ballots must have the same type. Empty inputs retain
+    the base PreferenceProfile type.
 
     Args:
         ballots (Sequence[Ballot]): Ballots used when no dataframe is supplied.
         df (pd.DataFrame): Input dataframe, or a default empty dataframe when absent.
 
     Returns:
-        type[RankProfile] | type[ScoreProfile] | type[PreferenceProfile[None, Ballot]]:
-            The class to allocate and initialize. Empty ballots with no dataframe select the
-            base profile, whose matrix is None.
+        type[RankProfile] | type[ScoreProfile] | type[PreferenceProfile[None, Ballot]]: The class
+            to allocate and initialize. Empty ballots with no dataframe select the base profile,
+            whose matrix is None.
 
     Raises:
         ProfileError: The ballot sequence does not consist entirely of rank or score ballots.
@@ -76,14 +74,14 @@ def _infer_profile_type(
 
 class PreferenceProfile(Generic[MatrixT, BallotT]):
     """
-    PreferenceProfile class, contains ballots and candidates for a given election.
-    This is a frozen class, so you need to create a new PreferenceProfile any time
-    you want to edit the ballots, candidates, etc.
+    PreferenceProfile class, contains ballots and candidates for a given election. This is a
+    frozen class, so you need to create a new PreferenceProfile any time you want to edit the
+    ballots, candidates, etc.
 
-    Calling PreferenceProfile directly infers RankProfile or ScoreProfile from the inputs.
-    With no ballots or dataframe, it creates an empty PreferenceProfile. Explicit calls to
-    RankProfile, ScoreProfile, or their subclasses preserve the requested type and reject
-    incompatible ballot types. Total ballot weight must not exceed 2**50.
+    Calling PreferenceProfile directly infers RankProfile or ScoreProfile from the inputs. With no
+    ballots or dataframe, it creates an empty PreferenceProfile. Explicit calls to RankProfile,
+    ScoreProfile, or their subclasses preserve the requested type and reject incompatible ballot
+    types. Total ballot weight must not exceed 2**50.
 
     MatrixT and BallotT identify the matrix and ballot types. RankProfile specializes them as
     RankMatrix and RankBallot; ScoreProfile uses ScoreMatrix and ScoreBallot. Both concrete
@@ -91,41 +89,41 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
 
     Args:
         ballots (Sequence[Ballot], optional): Ballots to store. Defaults to empty tuple.
-        candidates (Sequence[Candidate], optional): Declared candidates.
-            Candidate can be a str or int. Defaults to empty tuple.
-            If empty, computes this from every candidate on a ballot regardless of weight.
-            Candidates can be strings, integers, or mix of both.
-        max_ranking_length (int | None, optional): The length of the longest allowable ballot, i.e.,
-            how many candidates are allowed to be ranked in an election. Defaults to None.
+        candidates (Sequence[Candidate], optional): Declared candidates. Candidate can be a str or
+            int. Defaults to empty tuple. If empty, computes this from every candidate on a ballot
+            regardless of weight. Candidates can be strings, integers, or mix of both.
+        max_ranking_length (int | None, optional): The length of the longest allowable ballot,
+            i.e., how many candidates are allowed to be ranked in an election. Defaults to None.
             None and 0 infer the length from ranked ballots. A nonempty ranked dataframe requires
             an explicit nonzero length. Ignored for score profiles.
         df (pd.DataFrame, optional): Input ballot dataframe. Defaults to an empty dataframe.
-        candidates_cast (Sequence[Candidate], optional): Candidates cast for an empty base profile.
-            Defaults to empty tuple. Concrete profiles compute this from their ballots or dataframe.
+        candidates_cast (Sequence[Candidate], optional): Candidates cast for an empty base
+            profile. Defaults to empty tuple. Concrete profiles compute this from their ballots or
+            dataframe.
         include_zero_score (bool | None, optional): Deprecated as of VoteKit 3.6.0 and scheduled
             for removal in VoteKit 3.7.0. It no longer does anything, and passing it emits a
             DeprecationWarning. Defaults to None.
 
     Attributes:
-        ballots (tuple[BallotT, ...]): Cached ballots in source order on concrete profiles.
-            Access on an empty base profile raises NotImplementedError.
-        candidates (tuple[Candidate, ...]): Tuple of candidates.
-            Candidates can be strings, integers, or mix of both.
+        ballots (tuple[BallotT, ...]): Cached ballots in source order on concrete profiles. Access
+            on an empty base profile raises NotImplementedError.
+        candidates (tuple[Candidate, ...]): Tuple of candidates. Candidates can be strings,
+            integers, or mix of both.
         max_ranking_length (int | None): The length of the longest allowable ballot, i.e., how
             many candidates are allowed to be ranked in an election. None for score profiles.
-        df (pandas.DataFrame): Detached dataframe export of the ballots. Each access creates
-            a new dataframe; editing it does not change the profile.
+        df (pandas.DataFrame): Detached dataframe export of the ballots. Each access creates a new
+            dataframe; editing it does not change the profile.
         candidates_cast (tuple[Candidate, ...]): Tuple of candidates who appear on any ballot with
-            positive weight, either in the ranking or in the score dictionary.
-            Candidates can be strings, integers, or mix of both.
+            positive weight, either in the ranking or in the score dictionary. Candidates can be
+            strings, integers, or mix of both.
         total_ballot_wt (Numeric): Sum of ballot weights.
         num_ballots (int): Length of ballot list.
 
     Raises:
         ProfileError: a data frame and ballot list are passed to the init method.
         ProfileError: max_ranking_length is set but a ballot ranking excedes the length.
-        ProfileError: a candidate is found on a ballot that is not listed on a provided
-            candidate list.
+        ProfileError: a candidate is found on a ballot that is not listed on a provided candidate
+            list.
         ProfileError: Total ballot weight exceeds 2**50.
         ProfileError: candidates must be unique.
         ProfileError: candidates must not have names matching ranking columns.
@@ -254,8 +252,8 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         dataframe locally when performing several pandas operations on the same export.
 
         Returns:
-            pd.DataFrame: Ballot data and index labels with independent array storage.
-                Immutable candidate and voter sets may be shared with the matrix.
+            pd.DataFrame: Ballot data and index labels with independent array storage. Immutable
+                candidate and voter sets may be shared with the matrix.
         """
         if self._matrix is None:
             raise NotImplementedError
@@ -266,9 +264,9 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         """
         Deprecated alias for to_df(), returning a fresh dataframe on each access.
 
-        Deprecated as of VoteKit 3.6.0 and scheduled for removal in the next major release.
-        Use to_df() to make dataframe construction explicit, and retain its result locally
-        when performing several pandas operations on the same export.
+        Deprecated as of VoteKit 3.6.0 and scheduled for removal in the next major release. Use
+        to_df() to make dataframe construction explicit, and retain its result locally when
+        performing several pandas operations on the same export.
 
         Returns:
             pd.DataFrame: Detached snapshot of the profile's ballot data and index labels.
@@ -368,7 +366,8 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
 
         Returns:
             PreferenceProfile[MatrixT, BallotT]: Grouped profile. Concrete implementations need
-                not preserve the subclass; cleaned profiles return ordinary rank or score profiles.
+                not preserve the subclass; cleaned profiles return ordinary rank or score
+                profiles.
 
         Raises:
             NotImplementedError: The base profile does not implement ballot grouping.
@@ -393,12 +392,12 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         Materialize one ballot without constructing or caching the full ballot tuple.
 
         Args:
-            row (int): Positional row index, with negative indices counted from the end.
-                Source dataframe labels do not affect positional lookup.
+            row (int): Positional row index, with negative indices counted from the end. Source
+                dataframe labels do not affect positional lookup.
 
         Returns:
-            BallotT: Ballot with the stored weight and voters, including zero-weight rows.
-                The concrete profile determines the ballot type.
+            BallotT: Ballot with the stored weight and voters, including zero-weight rows. The
+                concrete profile determines the ballot type.
 
         Raises:
             IndexError: The row is outside the profile.
@@ -411,9 +410,9 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         Iterate over ballots without materializing or caching the full ballot tuple.
 
         Returns:
-            Iterator[BallotT]: Fresh ballots in source row order, including zero-weight rows.
-                An existing ballot cache is not used. The concrete profile determines the
-                ballot type.
+            Iterator[BallotT]: Fresh ballots in source row order, including zero-weight rows. An
+                existing ballot cache is not used. The concrete profile determines the ballot
+                type.
 
         Raises:
             NotImplementedError: The profile does not implement ballot iteration.
@@ -434,35 +433,94 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         """
         raise NotImplementedError
 
-    def to_pickle(self, fpath: str | PathLike | Path):
+    def to_csv(
+        self,
+        fpath: str | PathLike | Path | None = None,
+        include_voter_set: bool = False,
+        weight_precision: int = 2,
+    ) -> str | None:
         """
-        Saves profile to pickle file.
+        Export a ranked or scored profile in VoteKit CSV format.
+
+        RankProfile and ScoreProfile each define their own CSV layout. An empty, untyped
+        PreferenceProfile has no layout to export.
 
         Args:
-            fpath (str | os.PathLike | pathlib.Path): File path to save profile to.
+            fpath (str | PathLike | Path | None, optional): Destination for the UTF-8 file. An
+                existing file is replaced only after the write succeeds. Defaults to None, which
+                returns the CSV as text.
+            include_voter_set (bool, optional): Write each ballot's voter names in sorted order.
+                Defaults to False, so imported ballots have empty voter sets.
+            weight_precision (int, optional): Decimal places to retain when rounding ballot
+                weights. Defaults to 2. Rounding each ballot can change the total weight.
+
+        Returns:
+            str | None: CSV text when ``fpath`` is None, otherwise None.
 
         Raises:
-            ValueError: File path must be provided.
+            NotImplementedError: The base profile has no CSV format.
+            ProfileError: The profile has no ballots.
+            ValueError: The path is empty, the destination exists but is not a regular file, or
+                the profile stores weights as ``Fraction`` values.
         """
-        if fpath == "":
-            raise ValueError("File path must be provided.")
-        with open(str(fpath), "wb") as f:
-            pickle.dump(self, f)
+        raise NotImplementedError
+
+    @classmethod
+    def from_csv(cls, fpath: str | PathLike | Path) -> Self:
+        """
+        Load a VoteKit CSV file using the selected profile type.
+
+        Call ``RankProfile.from_csv`` or ``ScoreProfile.from_csv`` to select the layout.
+        ``PreferenceProfile.from_csv`` does not infer the type from the file.
+
+        Args:
+            fpath (str | PathLike | Path): Path to a UTF-8 VoteKit CSV file.
+
+        Returns:
+            Self: Profile constructed by the selected class.
+
+        Raises:
+            NotImplementedError: The base profile has no CSV reader.
+            ValueError: The file does not match the selected format.
+            ProfileError: The data violates profile constraints.
+        """
+        raise NotImplementedError
+
+    def to_pickle(self, fpath: str | PathLike | Path) -> None:
+        """
+        Save the profile and its subclass state to a pickle file.
+
+        Pickle preserves the stored weights, voter sets, and any cleaning history. The destination
+        directory must allow temporary files. An existing file is replaced only after
+        serialization succeeds.
+
+        Args:
+            fpath (str | PathLike | Path): Destination for the serialized profile.
+
+        Raises:
+            ValueError: The path is empty or the destination exists but is not a regular file.
+            OSError: The temporary file could not be written or the destination replaced.
+        """
+        write_pickle(self, fpath)
 
     @classmethod
     def from_pickle(cls, fpath: str | PathLike | Path) -> PreferenceProfile:
         """
-        Reads profile from pickle file.
+        Restore a profile from a trusted pickle file or URL.
+
+        Unpickling can execute code before the profile type is checked. Only load data from a
+        source you trust. The stored class determines the result, so calling this method on
+        ``RankProfile`` can still return a ``ScoreProfile``.
 
         Args:
-            fpath (str | os.PathLike | pathlib.Path): File path to profile. Can be a url.
+            fpath (str | PathLike | Path): Local path or HTTP, HTTPS, FTP, or file URL. Only
+                strings are interpreted as URLs.
+
+        Returns:
+            PreferenceProfile: The stored profile, including its subclass state.
+
+        Raises:
+            FileNotFoundError: The local file does not exist.
+            ValueError: The decoded object is not a preference profile.
         """
-        fpath = str(fpath)
-        if not os.path.isfile(fpath):
-            with urllib.request.urlopen(fpath) as response:
-                data = pickle.loads(response.read())
-        else:
-            with open(str(fpath), "rb") as f:
-                data = pickle.load(f)
-        assert isinstance(data, PreferenceProfile)
-        return data
+        return read_pickle_from_path_or_url(fpath)
