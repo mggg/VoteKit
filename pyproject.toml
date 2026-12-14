@@ -21,6 +21,7 @@ dependencies = [
     "types-networkx (>=3.5.0.20250728,<4.0.0.0)",
     "psutil (>=7.1.0,<8.0.0)",
     "types-psutil (>=7.0.0.20250822,<8.0.0.0)",
+    "backports-zstd>=1.8.1 ; python_full_version < '3.14'",
 ]
 
 [project.optional-dependencies]
