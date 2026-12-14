@@ -615,8 +615,11 @@ A few other useful attributes/methods are listed here. Use
 - ``to_csv("name_of_file.csv")`` saves the profile as a csv (useful if
   you want to replicate runs of an experiment).
 
-- ``to_csv(fpath = "name_of_file.csv")`` saves the profile as a csv
-  (useful if you want to replicate runs of an experiment).
+- ``profile.to_vkp("election.vkp")`` saves a compressed binary profile with
+  exact ballot weights. Use ``include_voter_set=False`` to omit voter names.
+  ``PreferenceProfile.from_vkp("election.vkp")`` restores a ranked or scored
+  profile. Cleaned profiles retain their current ballots and lose their
+  cleaning history.
 
 **Try it yourself**
 ~~~~~~~~~~~~~~~~~~~

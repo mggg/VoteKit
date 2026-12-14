@@ -5,7 +5,7 @@ from collections.abc import Iterator, Sequence
 from functools import cached_property
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Generic, Self, TypeVar, overload
+from typing import TYPE_CHECKING, BinaryIO, Generic, Literal, Self, TypeVar, overload
 
 import pandas as pd
 
@@ -14,7 +14,7 @@ from votekit.ballot import Ballot, RankBallot, ScoreBallot
 from votekit.exceptions import ProfileError
 from votekit.pref_profile.io.pickle import read_pickle_from_path_or_url, write_pickle
 from votekit.pref_profile.pref_profile._candidate_names import _normalize_unique_candidates
-from votekit.pref_profile.profile_matrix import ProfileMatrix
+from votekit.pref_profile.profile_matrix import ProfileMatrix, RankMatrix, ScoreMatrix
 from votekit.pref_profile.profile_matrix.shared_data import _sum_ballot_weights
 from votekit.types import Candidate, Numeric
 
@@ -485,6 +485,101 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
             ProfileError: The data violates profile constraints.
         """
         raise NotImplementedError
+
+    @overload
+    def to_vkp(
+        self,
+        fpath: None = None,
+        *,
+        include_voter_set: bool = True,
+        compression: Literal["zstd", "none"] = "zstd",
+    ) -> bytes: ...
+
+    @overload
+    def to_vkp(
+        self,
+        fpath: str | PathLike | BinaryIO,
+        *,
+        include_voter_set: bool = True,
+        compression: Literal["zstd", "none"] = "zstd",
+    ) -> None: ...
+
+    def to_vkp(
+        self,
+        fpath: str | PathLike | BinaryIO | None = None,
+        *,
+        include_voter_set: bool = True,
+        compression: Literal["zstd", "none"] = "zstd",
+    ) -> bytes | None:
+        """
+        Save a ranked or scored profile in VoteKit's binary format.
+
+        VKP preserves ballot order, candidate identities and exact ballot weights. A cleaned
+        profile saves its current ballots without the parent history or source index labels. An
+        existing file is replaced only after the complete write succeeds.
+
+        Args:
+            fpath (str | PathLike | BinaryIO | None, optional): Destination path or seekable
+                binary stream. A stream stays open and may contain partial data on failure.
+                Defaults to None, which returns the file contents.
+            include_voter_set (bool, optional): Save voter identifiers. Defaults to True.
+            compression (Literal["zstd", "none"], optional): Use "zstd" to compress sections when
+                doing so saves space or "none" for deterministic uncompressed bytes. Defaults to
+                "zstd".
+
+        Returns:
+            bytes | None: The complete file when `fpath` is None, otherwise None.
+
+        Raises:
+            ValueError: The profile lacks a concrete kind, a score loses precision in float64, the
+                compression method or path is invalid, or the stream cannot seek.
+            TypeError: The destination type is unsupported or a voter identifier is not a string.
+            OSError: Writing or replacing the destination fails.
+        """
+        from votekit.pref_profile.io.vkp import write_vkp
+
+        if not isinstance(self._matrix, (RankMatrix, ScoreMatrix)):
+            raise ValueError("VKP requires a RankProfile or ScoreProfile, even when empty.")
+
+        return write_vkp(
+            self._matrix,
+            fpath,
+            include_voter_set=include_voter_set,
+            compression=compression,
+        )
+
+    @classmethod
+    def from_vkp(cls, fpath: str | PathLike | BinaryIO | bytes) -> RankProfile | ScoreProfile:
+        """
+        Load a ranked or scored profile from a complete VKP file.
+
+        Calling this method on RankProfile or ScoreProfile requires the corresponding file kind.
+        Loaded profiles have a default ballot index, consecutive ranking labels or score columns
+        in declared candidate order, and no cleaning history.
+
+        Args:
+            fpath (str | PathLike | BinaryIO | bytes): Local path, HTTP, HTTPS, FTP or file URL,
+                binary stream at the header, or file contents. Caller-owned streams stay open.
+
+        Returns:
+            RankProfile | ScoreProfile: The concrete profile identified by the header.
+
+        Raises:
+            ProfileError: The file is malformed, unsupported, or of the wrong profile kind.
+            TypeError: The source type is unsupported.
+            MemoryError: Estimated decoding requirements exceed available memory.
+            OSError: Reading the file or remote source fails.
+        """
+        from votekit.pref_profile.io.vkp import read_vkp
+        from votekit.pref_profile.pref_profile import RankProfile, ScoreProfile
+
+        expected_profile_kind: Literal["rank", "score"] | None = None
+        if issubclass(cls, RankProfile):
+            expected_profile_kind = "rank"
+        elif issubclass(cls, ScoreProfile):
+            expected_profile_kind = "score"
+
+        return read_vkp(fpath, expected_profile_kind=expected_profile_kind)
 
     def to_pickle(self, fpath: str | PathLike | Path) -> None:
         """
