@@ -16,6 +16,20 @@ from votekit.pref_profile.io.vkp.v1.format import (
 
 
 @pytest.mark.parametrize(
+    ("section_count", "toc_size", "toc_end"),
+    [(1, 32, 56), (9, 288, 312)],
+)
+def test_header_toc_bounds(section_count: int, toc_size: int, toc_end: int) -> None:
+    header = FileHeader(1, ProfileKind.RANK, section_count, toc_end, 0, 0)
+
+    assert header.toc_size == toc_size
+    assert header.toc_end == toc_end
+
+    with pytest.raises(ValueError, match="total_file_size"):
+        replace(header, total_file_size=toc_end - 1)
+
+
+@pytest.mark.parametrize(
     ("record", "field", "value"),
     [
         (FileHeader(1, ProfileKind.RANK, 1, 82, 0, 0), "section_count", 1.5),

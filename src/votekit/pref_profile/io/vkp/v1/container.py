@@ -175,6 +175,10 @@ def _validate_frame_header(stored_bytes: bytes, entry: TocEntry) -> None:
     A frame may omit its content size. When present, the size must agree with the table of
     contents before decoding begins.
 
+    Args:
+        stored_bytes (bytes): Compressed section after verifying its stored length and CRC-32.
+        entry (TocEntry): Table entry giving the section ID and expected uncompressed length.
+
     Raises:
         ProfileError: The frame header is malformed or violates these constraints.
     """
@@ -406,10 +410,9 @@ def unpack_toc(data: bytes, header: FileHeader) -> tuple[TocEntry, ...]:
         ProfileError: The table has the wrong length or checksum, an entry is invalid, or the
             section layout disagrees with the header or the VKP v1 alignment and ordering rules.
     """
-    expected_toc_size = header.section_count * TOC_ENTRY_STRUCT.size
-    if len(data) != expected_toc_size:
+    if len(data) != header.toc_size:
         raise ProfileError(
-            f"TOC length ({len(data)}) does not match expected size ({expected_toc_size}) "
+            f"TOC length ({len(data)}) does not match expected size ({header.toc_size}) "
             f"for {header.section_count} section(s)."
         )
 
@@ -420,7 +423,6 @@ def unpack_toc(data: bytes, header: FileHeader) -> tuple[TocEntry, ...]:
         )
 
     entries: list[TocEntry] = []
-    toc_end = HEADER_STRUCT.size + expected_toc_size
     previous_entry: TocEntry | None = None
 
     for index in range(header.section_count):
@@ -443,7 +445,7 @@ def unpack_toc(data: bytes, header: FileHeader) -> tuple[TocEntry, ...]:
                 compression_kind=CompressionKind(compression_kind_value),
             )
 
-            _validate_section_position(entry, previous_entry, toc_end)
+            _validate_section_position(entry, previous_entry, header.toc_end)
         except ValueError as exc:
             raise ProfileError(f"Invalid VKP v1 TOC entry at index {index}: {exc}") from exc
 
@@ -471,8 +473,12 @@ def _validate_section_position(
     """
     Check the section's place in the sequence of IDs and its byte offset.
 
-    For the first section, `previous_entry` is None and `toc_end` gives the first byte after the
-    table of contents.
+    Args:
+        entry (TocEntry): Section whose ID and starting offset are being checked.
+        previous_entry (TocEntry | None): Immediately preceding entry, or None for the first
+            section.
+        toc_end (int): Byte offset immediately after the table of contents, relative to the
+            start of the container. META must begin at this offset.
 
     Raises:
         ValueError: META is missing from the first position, the IDs fail to increase, or the

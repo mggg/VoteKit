@@ -20,7 +20,8 @@ repos:
         pass_filenames: true
       - id: typecheck
         name: typecheck
-        entry: sh -c 'command -v task >/dev/null 2>&1 && task typecheck || go-task typecheck'
+        entry: sh -c 'uv run ty check "$@" && uv run pyright "$@"' --
         language: system
         types: [python]
-        pass_filenames: false
+        pass_filenames: true
+        require_serial: true

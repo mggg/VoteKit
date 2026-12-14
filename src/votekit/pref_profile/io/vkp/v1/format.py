@@ -173,7 +173,14 @@ UNSIGNED_INT_DTYPES: frozenset[DType] = frozenset(
 
 def narrow_unsigned_dtype(maximum: int) -> DType:
     """
-    Choose the narrowest unsigned wire type for a nonnegative maximum below 2**64.
+    Choose the narrowest unsigned type that can store every value in an array.
+
+    Args:
+        maximum (int): Largest value in the array. The caller must ensure that all values
+            are nonnegative and below `2**64`.
+
+    Returns:
+        DType: The smallest of `U8`, `U16`, `U32`, and `U64` that can represent `maximum`.
     """
     if maximum < 256:
         return DType.U8
@@ -185,6 +192,16 @@ def narrow_unsigned_dtype(maximum: int) -> DType:
 
 
 def _require_integer(field: str, value: object) -> None:
+    """
+    Reject booleans and integer enum members even though both are subclasses of `int`.
+
+    Args:
+        field (str): Field name to include in the error message.
+        value (object): Supplied field value before range validation.
+
+    Raises:
+        ValueError: The value is a boolean, an `IntEnum` member, or a non-integer.
+    """
     if not isinstance(value, int) or isinstance(value, (bool, IntEnum)):
         raise ValueError(f"{field} ({value!r}) must be an integer.")
 
@@ -219,6 +236,13 @@ class FileHeader:
     header_crc32: int
 
     def __post_init__(self) -> None:
+        """
+        Check the header fields and the minimum file size implied by the section count.
+
+        Raises:
+            ValueError: A field is invalid for v1 or the table of contents would extend past
+                the declared end of the file.
+        """
         _require_integer("format_version", self.format_version)
         _require_integer("section_count", self.section_count)
         _require_integer("total_file_size", self.total_file_size)
@@ -239,11 +263,10 @@ class FileHeader:
                 f"{MIN_SECTION_COUNT} and {MAX_SECTION_COUNT}."
             )
 
-        min_file_size = HEADER_STRUCT.size + self.section_count * TOC_ENTRY_STRUCT.size
-        if not (min_file_size <= self.total_file_size <= _U64_MAX):
+        if not (self.toc_end <= self.total_file_size <= _U64_MAX):
             raise ValueError(
                 f"total_file_size ({self.total_file_size}) must be between "
-                f"{min_file_size} and {_U64_MAX}."
+                f"{self.toc_end} and {_U64_MAX}."
             )
 
         if not (0 <= self.toc_crc32 <= _U32_MAX):
@@ -251,6 +274,20 @@ class FileHeader:
 
         if not (0 <= self.header_crc32 <= _U32_MAX):
             raise ValueError(f"header_crc32 ({self.header_crc32}) must fit in u32.")
+
+    @property
+    def toc_size(self) -> int:
+        """
+        Size of the table of contents in bytes, excluding the file header.
+        """
+        return self.section_count * TOC_ENTRY_STRUCT.size
+
+    @property
+    def toc_end(self) -> int:
+        """
+        Byte offset immediately after the table of contents, relative to the container start.
+        """
+        return HEADER_STRUCT.size + self.toc_size
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,6 +323,13 @@ class TocEntry:
     compression_kind: CompressionKind
 
     def __post_init__(self) -> None:
+        """
+        Check the section's alignment, byte range, and compression constraints in isolation.
+
+        Raises:
+            ValueError: A field is invalid, the section end exceeds the unsigned 64-bit range,
+                or the compression method conflicts with the section ID or lengths.
+        """
         _require_integer("offset", self.offset)
         _require_integer("stored_length", self.stored_length)
         _require_integer("raw_length", self.raw_length)
@@ -381,6 +425,13 @@ class FixedMetadata:
     has_voters: bool
 
     def __post_init__(self) -> None:
+        """
+        Check the metadata constraints that hold for both ranked and scored profiles.
+
+        Raises:
+            ValueError: A field is invalid or the payload, voter flag, or weight encoding is
+                inconsistent with the ballot count or declared scalar types.
+        """
         _require_integer("num_ballots", self.num_ballots)
         _require_integer("max_ranking_length", self.max_ranking_length)
         _require_integer("num_candidates", self.num_candidates)
