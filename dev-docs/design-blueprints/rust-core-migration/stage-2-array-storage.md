@@ -216,6 +216,27 @@ Use checked restoration before freezing or publishing the result. Test cached/un
 objects, cleaned parent chains, new Rust values, and copy/deepcopy relationships. Pickle remains
 restricted to trusted input.
 
+### Binary profile format (VKP)
+
+Untrusted matrix persistence uses the `.vkp` format defined in
+[ADR 0009](../../ADRs/0009-binary-profile-format.md) and the
+[VKP v1 specification](../../specifications/binary-profile-format.md). Once numeric buffers live
+in Rust, VKP should serialize and deserialize rankings, scores, and weights directly against
+Rust-owned storage rather than copying through NumPy, using native Zstandard, IEEE CRC-32, and GMP
+rational conversions.
+
+Two boundary splits are worth evaluating with a small vertical slice against the v1 golden
+fixtures under `tests/pref_profile/data/vkp/v1/`: a Rust-owned file and byte codec that returns
+validated matrix handles and metadata to Python (leaving Python a thin adapter for streams and
+URLs), or Python-owned framing and metadata that passes bulk numeric section payloads across PyO3
+for direct Rust decode and encode. Because v1 readers accept non-minimal scalar dtypes, signed
+`-0.0`, and unused tie sets, a Rust writer can skip narrowing passes without breaking
+compatibility. Near the `2**50` float-weight cap, Rust's scalar Neumaier summation can disagree
+with Python's `math.fsum` on borderline inputs per
+[ADR 0005](../../ADRs/0005-profile-numeric-contracts.md) while preserving every stored weight
+identically. Before adding any v2 container layout, route `from_vkp` through the 6-byte prefix in
+`io/vkp/` to dispatch by format version before checking a version-specific header CRC.
+
 ### Persistence flow
 
 Serialization records values and metadata rather than Rust pointers. Restoration validates the
@@ -244,4 +265,5 @@ invalid inputs.
 Prove successful numeric operations do not populate public DataFrames or complete ballot tuples.
 An activated matrix preserves its accepted public contract, maintains one numeric owner, and
 supports aligned provenance without consulting a mutable public snapshot. Verify export isolation,
-persistence round trips, and sharing of unchanged Rust-owned allocations.
+pickle and VKP persistence round trips (including cross-language conformance against the v1 golden
+fixtures), and sharing of unchanged Rust-owned allocations.
