@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import warnings
 from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
 from numbers import Real
@@ -141,7 +142,9 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
             explicit nonzero length.
         df (pd.DataFrame, optional): Ranked ballot dataframe, supplied instead of ballots.
             Defaults to an empty dataframe.
-        include_zero_score (None, optional): Unused compatibility argument. Defaults to None.
+        include_zero_score (bool | None, optional): Deprecated as of VoteKit 3.6.0 and scheduled
+            for removal in VoteKit 3.7.0. It no longer does anything, and passing it emits a
+            DeprecationWarning. Defaults to None.
     """
 
     max_ranking_length: int
@@ -159,8 +162,17 @@ class RankProfile(PreferenceProfile[RankMatrix, RankBallot]):
         candidates: Sequence[Candidate] = tuple(),
         max_ranking_length: int | None = None,
         df: pd.DataFrame = pd.DataFrame(),
-        include_zero_score: None = None,
+        include_zero_score: bool | None = None,
     ):
+        if include_zero_score is not None:
+            warnings.warn(
+                "include_zero_score is deprecated as of VoteKit 3.6.0 and will be removed in "
+                "VoteKit 3.7.0. It no longer does anything: ScoreBallot always keeps explicit zero "
+                "scores, and a ballot read from a ScoreProfile has a score for every candidate, "
+                "including zeros.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         for index, ballot in enumerate(ballots):
             if not isinstance(ballot, RankBallot):
                 raise ProfileError(

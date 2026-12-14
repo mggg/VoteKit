@@ -160,6 +160,5 @@ def test_validate_profile():
         profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": -3})])
         Limited(profile, n_seats=1)
 
-    with pytest.raises(TypeError, match="All ballots must have score dictionary."):
-        profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 1, "B": 1})])
-        Limited(profile, n_seats=2)
+    profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 1})])
+    assert Limited(profile, n_seats=1).get_elected() == (frozenset({"A"}),)

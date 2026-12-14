@@ -5,14 +5,14 @@ from votekit.ballot import ScoreBallot
 from votekit.pref_profile import ScoreProfile
 
 
-def test_where_matches_unscored_to_unscored_and_not_to_zero():
+def test_where_matches_unscored_and_zero_alike():
     profile = ScoreProfile(
         ballots=[ScoreBallot(scores={"A": 1}), ScoreBallot(scores={"A": 1, "B": 0})],
         candidates=["A", "B"],
     )
 
-    assert profile.where(profile.to_df().iloc[0]).tolist() == [0]
-    assert profile.where(profile.to_df().iloc[1]).tolist() == [1]
+    assert profile.where(profile.to_df().iloc[0]).tolist() == [0, 1]
+    assert profile.where(profile.to_df().iloc[1]).tolist() == [0, 1]
 
 
 def test_where_returns_the_ballot_index_label():

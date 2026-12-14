@@ -17,6 +17,9 @@ def _iterate_and_clean_score_tuples(
     Clean the rows of the df according to the cleaning rule. Note that this function
     only allows you to edit the score tuple, not any other part of the ballot.
 
+    A candidate given a score of NaN by the ``clean_score_func`` will be converted to zero, matching
+    ScoreBallot construction.
+
     Args:
         profile (ScoreProfile): The original profile of ballots.
         clean_score_func (Callable[[tuple], tuple]): Function that
@@ -32,20 +35,21 @@ def _iterate_and_clean_score_tuples(
     orig_rows = [
         tuple(vals) for vals in cleaned_df[candidate_cols].itertuples(index=False, name=None)
     ]
-    cleaned_rows = [clean_score_func(row) for row in orig_rows]
+    cleaned_rows = [
+        tuple(0.0 if pd.isna(score) else score for score in clean_score_func(row))
+        for row in orig_rows
+    ]
 
     cleaned_df[candidate_cols] = pd.DataFrame(cleaned_rows, index=cleaned_df.index)
     idxs = cleaned_df.index
 
     unaltr_idxs = {
-        idx
-        for idx, (o, c) in zip(idxs, zip(orig_rows, cleaned_rows))
-        if np.array_equal(o, c, equal_nan=True)
+        idx for idx, (o, c) in zip(idxs, zip(orig_rows, cleaned_rows)) if np.array_equal(o, c)
     }
     no_scores_altr_idxs = {
         idx
         for idx, score_tuple in zip(idxs, cleaned_rows)
-        if all(score == 0 or pd.isna(score) for score in score_tuple)
+        if all(score == 0 for score in score_tuple)
     }
     nonempty_altr_idxs = set(idxs) - unaltr_idxs - no_scores_altr_idxs
     no_wt_altr_idxs: set[int] = set()
@@ -104,9 +108,7 @@ def clean_score_profile(
         candidate_cols = [
             c for c in cleaned_df.columns if c not in [WEIGHT_COLUMN, VOTER_SET_COLUMN]
         ]
-        mask = (
-            cleaned_df[candidate_cols].map(lambda score: score == 0 or pd.isna(score)).all(axis=1)
-        )
+        mask = (cleaned_df[candidate_cols] == 0).all(axis=1)
 
         cleaned_df = cleaned_df[~mask]
 
@@ -139,7 +141,7 @@ def remove_cand_from_score_tuple(
     Returns:
         tuple: Ranking with candidate(s) removed.
     """
-    return tuple(s if i not in removed_idxs else np.nan for i, s in enumerate(score_tup))
+    return tuple(s if i not in removed_idxs else 0.0 for i, s in enumerate(score_tup))
 
 
 def remove_cand_score_profile(
@@ -152,6 +154,7 @@ def remove_cand_score_profile(
     """
     Given a score profile, remove the given candidate(s) from the ballots.
 
+    A removed candidate's scores are all zero so that no ballot casts a vote for that candidate.
     Wrapper for clean_score_profile that does some extra processing to ensure the candidate list
     is handled correctly.
 

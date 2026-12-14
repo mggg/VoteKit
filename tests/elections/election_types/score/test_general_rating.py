@@ -48,9 +48,10 @@ def test_validate_profile():
     with pytest.raises(ValueError, match="Scores must be non-negative."):
         profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": -3, "B": 2, "C": 2})])
 
-    with pytest.raises(TypeError, match="All ballots must have score dictionary."):
-        profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 2, "B": 2})])
-        GeneralRating(profile, n_seats=2, per_candidate_limit=2)
+    profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 2, "B": 1})])
+    assert GeneralRating(profile, n_seats=1, per_candidate_limit=2).get_elected() == (
+        frozenset({"A"}),
+    )
 
     with pytest.raises(TypeError, match="violates total score budget"):
         profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": 2, "C": 2, "B": 2})])

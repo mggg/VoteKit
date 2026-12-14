@@ -18,8 +18,8 @@ Public constructors validate and copy caller-owned buffers so subsequent edits c
 profile. Once ownership is established, internal constructors can move or share validated Rust
 allocations, checking only the fields affected by a transformation. Copies and transformations
 therefore share unchanged immutable storage. Cached results may also be shared when their inputs
-remain unchanged. For example, `ScoreMatrix._declared_score_columns` is an eagerly computed lookup
-that depends on candidate and column order. Replacing weights can preserve that lookup but must
+remain unchanged. For example, `ScoreMatrix._candidate_columns` is an eagerly computed lookup that
+depends on candidate and column order. Replacing weights can preserve that lookup but must
 invalidate any cached total weight or positive-weight candidate membership.
 
 Elections share immutable profile storage but own their changing weights, cursors, candidate

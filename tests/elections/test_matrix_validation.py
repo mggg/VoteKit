@@ -142,7 +142,6 @@ def test_rating_validation_reads_scores(forbid_materialization: None) -> None:
 @pytest.mark.parametrize(
     "scores,message",
     [
-        (None, "score dictionary"),
         ({"A": 3}, "score limit"),
         ({"A": 2, "B": 2}, "total score budget"),
     ],
@@ -156,6 +155,16 @@ def test_rating_validation_reports_invalid_scores(
 
     with pytest.raises(TypeError, match=message):
         _rating_validator(budget=3)._validate_profile(profile)
+
+
+@pytest.mark.parametrize("scores", [None, {"A": 0}])
+def test_rating_validation_accepts_ballots_without_positive_scores(
+    scores: dict[str, float] | None,
+    forbid_materialization: None,
+) -> None:
+    profile = ScoreProfile(ballots=[ScoreBallot(scores=scores)])
+
+    _rating_validator(budget=3)._validate_profile(profile)
 
 
 def test_rating_validation_preserves_first_invalid_row_and_check_order(
@@ -172,7 +181,7 @@ def test_rating_validation_preserves_first_invalid_row_and_check_order(
         _rating_validator(budget=3)._validate_profile(profile)
 
 
-def test_rating_validation_distinguishes_zero_from_missing_scores(
+def test_rating_validation_accepts_zero_scores_from_a_dataframe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = pd.DataFrame({"A": [0.0], "B": [np.nan], "Weight": [1.0], "Voter Set": [frozenset()]})

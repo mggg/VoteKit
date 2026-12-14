@@ -29,7 +29,7 @@ def test_pp_group_ballots_scores():
                 weight=6,
                 voter_set={"Chris", "Moon", "Peter"},
             ),
-            ScoreBallot(),
+            ScoreBallot(scores={"D": 0, "E": 0}),
         )
     )
     assert set(pp.candidates) == set(profile.candidates)
@@ -60,14 +60,15 @@ def test_score_grouping_preserves_first_appearance_weights_voters_and_metadata(
     expected_voters = {}
     expected_scores = {}
 
-    for row, weight, voter_set in zip(scores, weights, voters, strict=True):
-        key = tuple(None if np.isnan(score) else score for score in row)
+    # the profile reads NaN cells as 0
+    for row, weight, voter_set in zip(np.nan_to_num(scores), weights, voters, strict=True):
+        key = tuple(row)
         expected_weights[key] = expected_weights.get(key, 0) + weight
         expected_voters.setdefault(key, set()).update(voter_set)
         expected_scores.setdefault(key, row)
 
     expected = pd.DataFrame(list(expected_scores.values()), columns=["B", "A"])
-    expected["unused"] = np.nan
+    expected["unused"] = 0.0
     expected["Voter Set"] = pd.Series(
         [frozenset(voter_set) for voter_set in expected_voters.values()], dtype=object
     )

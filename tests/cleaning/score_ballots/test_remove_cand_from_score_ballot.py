@@ -3,7 +3,7 @@ from votekit.cleaning import remove_cand_score_ballot
 
 
 def test_remove_candidate_preserves_other_explicit_zero_scores():
-    ballot = ScoreBallot(scores={"A": 1, "B": 0}, include_zero_score=True)
+    ballot = ScoreBallot(scores={"A": 1, "B": 0})
 
     cleaned = remove_cand_score_ballot("A", ballot)
 

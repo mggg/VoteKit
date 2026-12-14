@@ -100,15 +100,16 @@ class GeneralRating(Election[ScoreProfile]):
 
     def _validate_profile(self, profile: ScoreProfile):
         """
-        Validates that every ballot has a score dictionary and each voter has not gone over
-        their score limit per candidate and total budget.
+        Validates that each voter has not gone over their score limit per candidate and total
+        budget. A ballot always has a score dictionary because unscored candidates are given a score
+        of zero.
 
         Args:
             profile (ScoreProfile): Profile to validate.
 
         Raises:
             ProfileError: If profile is not a ScoreProfile or is empty.
-            TypeError: If a ballot has no scores or violates the score limit or budget.
+            TypeError: If a ballot violates the score limit or budget.
         """
         if not isinstance(profile, ScoreProfile):
             raise ProfileError("Profile must be of type ScoreProfile.")
@@ -118,19 +119,16 @@ class GeneralRating(Election[ScoreProfile]):
             raise ProfileError("Profile must contain at least one ballot.")
 
         _, maximum = matrix.score_bounds_by_ballot()
-        missing_scores = np.isnan(maximum)
         above_limit = maximum > self.per_candidate_limit + TOL_EPSILON
         above_budget = np.zeros(len(matrix), dtype=bool)
         if self.budget is not None:
             above_budget = matrix.sum_scores_by_ballot() > self.budget + TOL_EPSILON
 
-        invalid_rows = np.flatnonzero(missing_scores | above_limit | above_budget)
+        invalid_rows = np.flatnonzero(above_limit | above_budget)
         if not invalid_rows.size:
             return
 
         row = int(invalid_rows[0])
-        if missing_scores[row]:
-            raise TypeError("All ballots must have score dictionary.")
 
         ballot = profile.get_ballot(row)
         if above_limit[row]:

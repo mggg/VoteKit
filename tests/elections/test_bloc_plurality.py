@@ -170,9 +170,8 @@ def test_validate_profile():
         profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": -3})])
         BlockPlurality(profile, n_seats=1)
 
-    with pytest.raises(TypeError, match="All ballots must have score dictionary."):
-        profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 1})])
-        BlockPlurality(profile, n_seats=1)
+    profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 1})])
+    assert BlockPlurality(profile, n_seats=1).get_elected() == (frozenset({"A"}),)
 
 
 # ============================================================

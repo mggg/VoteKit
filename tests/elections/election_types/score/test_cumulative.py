@@ -137,6 +137,5 @@ def test_validate_profile():
         profile = ScoreProfile(ballots=[ScoreBallot(scores={"A": -3})])
         Cumulative(profile, n_seats=1)
 
-    with pytest.raises(TypeError, match="All ballots must have score dictionary."):
-        profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 1, "B": 1})])
-        Cumulative(profile, n_seats=2)
+    profile = ScoreProfile(ballots=[ScoreBallot(), ScoreBallot(scores={"A": 1})])
+    assert Cumulative(profile, n_seats=1).get_elected() == (frozenset({"A"}),)

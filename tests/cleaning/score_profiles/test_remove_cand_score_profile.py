@@ -31,20 +31,9 @@ def test_remove_cand():
     assert isinstance(cleaned_profile, CleanedScoreProfile)
     assert cleaned_profile.parent_profile == profile
     assert cleaned_profile.ballots == (
-        ScoreBallot(scores={"B": 2, "C": 1.4}, weight=1),
-        ScoreBallot(
-            scores={
-                "B": 2,
-            },
-            weight=1.3,
-        ),
-        ScoreBallot(
-            scores={
-                "D": 1,
-                "C": 2,
-            },
-            weight=1,
-        ),
+        ScoreBallot(scores={"B": 2, "C": 1.4, "D": 0}, weight=1),
+        ScoreBallot(scores={"B": 2, "C": 0, "D": 0}, weight=1.3),
+        ScoreBallot(scores={"B": 0, "C": 2, "D": 1}, weight=1),
     )
 
     assert cleaned_profile != profile
@@ -64,14 +53,8 @@ def test_remove_mult_cands():
         grouped = cleaned_profile.group_ballots()
     assert set(grouped.ballots) == set(
         [
-            ScoreBallot(scores={"C": 1.4}, weight=1),
-            ScoreBallot(
-                scores={
-                    "D": 1,
-                    "C": 2,
-                },
-                weight=1,
-            ),
+            ScoreBallot(scores={"C": 1.4, "D": 0}, weight=1),
+            ScoreBallot(scores={"C": 2, "D": 1}, weight=1),
         ]
     )
     assert cleaned_profile != profile

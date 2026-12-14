@@ -94,7 +94,7 @@ def test_from_df_normalizes_candidate_identities_without_mutating_input(declared
     assert result.candidates == result._matrix.candidates == ("A", "B", "unused")
     assert result.candidates_cast == ("A",)
     assert result._matrix.score_columns == ("A", "B", "unused")
-    assert result.ballots[0].scores == {"A": 2}
+    assert result.ballots[0].scores == {"A": 2, "B": 0, "unused": 0}
     assert result.to_df()["B"].tolist()[1] == 3
     pd.testing.assert_frame_equal(source, original)
 

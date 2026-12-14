@@ -6,21 +6,36 @@ from votekit.ballot import Ballot, ScoreBallot
 
 
 @pytest.mark.parametrize("ballot_type", [Ballot, ScoreBallot])
-@pytest.mark.parametrize("include_zero_score", [False, True])
-def test_include_zero_score_controls_retention(ballot_type, include_zero_score):
+def test_zero_scores_are_kept(ballot_type):
     scores = {" A ": 3, " B ": 0, 2: -0.0}
-    ballot = ballot_type(
-        scores=scores,
-        include_zero_score=include_zero_score,
-        weight=Fraction(1, 3),
-        voter_set={"v"},
-    )
+    ballot = ballot_type(scores=scores, weight=Fraction(1, 3), voter_set={"v"})
 
     assert isinstance(ballot, ScoreBallot)
-    assert ballot.scores == ({"A": 3.0, "B": 0.0, 2: 0.0} if include_zero_score else {"A": 3.0})
+    assert ballot.scores == {"A": 3.0, "B": 0.0, 2: 0.0}
     assert ballot.weight == Fraction(1, 3)
     assert ballot.voter_set == frozenset({"v"})
     assert scores == {" A ": 3, " B ": 0, 2: -0.0}
+
+
+@pytest.mark.parametrize("ballot_type", [Ballot, ScoreBallot])
+@pytest.mark.parametrize("include_zero_score", [False, True])
+def test_include_zero_score_is_deprecated_and_does_nothing(ballot_type, include_zero_score):
+    with pytest.warns(
+        DeprecationWarning,
+        match=r"include_zero_score is deprecated as of VoteKit 3\.6\.0 and will be removed in "
+        r"VoteKit 3\.7\.0\. It no longer does anything",
+    ) as record:
+        ballot = ballot_type(scores={"A": 1, "B": 0}, include_zero_score=include_zero_score)
+
+    assert ballot == ScoreBallot(scores={"A": 1, "B": 0})
+    assert len(record) == 1
+    assert record[0].filename == __file__
+
+
+def test_nan_score_is_read_as_zero():
+    ballot = ScoreBallot(scores={"A": 1, "B": float("nan")})
+
+    assert ballot.scores == {"A": 1.0, "B": 0.0}
 
 
 @pytest.mark.parametrize("scores", [None, {}, {"A": 0}])
@@ -30,12 +45,12 @@ def test_default_preserves_empty_and_all_zero_scores(scores):
     assert ballot.scores == scores
 
 
-def test_explicit_zero_score_is_distinct_from_unscored_candidate():
-    scored = ScoreBallot(scores={"A": 1, "B": 0})
+def test_zero_score_is_distinct_from_unscored_candidate_on_a_ballot():
+    zeroed = ScoreBallot(scores={"A": 1, "B": 0})
     unscored = ScoreBallot(scores={"A": 1})
 
-    assert scored != unscored
-    assert len({scored, unscored}) == 2
+    assert zeroed != unscored
+    assert len({zeroed, unscored}) == 2
 
 
 def test_ballot_init():
@@ -117,9 +132,9 @@ def test_ballot_strip_whitespace():
     assert b.scores == {"A": 2, "B": 2, "C": 1}
 
 
-def test_score_names_are_stripped_and_validated_before_zero_scores_are_omitted():
+def test_score_names_are_stripped_and_validated_for_zero_scores():
     with pytest.raises(ValueError, match="reserved character"):
-        ScoreBallot(scores={" ~ ": 0}, include_zero_score=False)
+        ScoreBallot(scores={" ~ ": 0})
 
 
 def test_ballot_tilde_errors():
