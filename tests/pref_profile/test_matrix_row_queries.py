@@ -15,8 +15,8 @@ def test_score_queries_share_declared_candidate_order_and_missing_value_rules() 
     data = ProfileVoterWeightData(np.array([1.0, 2.0, 1.0, 0.0]), None, WeightKind.FLOAT)
     matrix = ScoreMatrix(
         voter_weight_data=data,
-        scores=np.array([[0.1, np.nan, 0.2], [np.nan, np.nan, np.nan], [0, 0, 0], [4, 99, 3]]),
-        score_columns=("A", "outside", 1),
+        scores=np.array([[0.1, 0.2], [np.nan, np.nan], [0, 0], [4, 3]]),
+        score_columns=("A", 1),
         candidates=(1, "A", "unused"),
     )
 

@@ -1,5 +1,6 @@
 import re
 import warnings
+from copy import copy as shallow_copy
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
@@ -58,12 +59,12 @@ def score_profile() -> ScoreProfile:
 
 
 @pytest.fixture
-def undeclared_column_profile() -> ScoreProfile:
+def unscored_column_profile() -> ScoreProfile:
     df = pd.DataFrame(
         {"A": [1.0], "B": [2.0], "Z": [np.nan], "Voter Set": [set()], "Weight": [1.0]}
     )
     df.index.name = "Ballot Index"
-    return ScoreProfile(df=df, candidates=["A", "B"])
+    return ScoreProfile(df=df, candidates=["A", "B", "Z"])
 
 
 @pytest.fixture
@@ -214,6 +215,21 @@ def test_transform_at_probability_one_uses_the_returned_matrix_candidates(rank_p
     assert transformed.candidates == ("A", "B")
 
 
+def test_transform_rejects_a_ranked_candidate_outside_the_returned_matrix_candidates():
+    profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}, {"C"}]), RankBallot(ranking=[{"B"}])])
+
+    class DropsRankedCandidateC:
+        def transform_matrix(self, matrix, rng):
+            dropped = shallow_copy(matrix)
+            object.__setattr__(dropped, "candidates", ("A", "B"))
+            return dropped
+
+    with pytest.raises(
+        ValueError, match="Rankings contain candidates outside the declared candidates"
+    ):
+        profile.transform(DropsRankedCandidateC(), group_ballots=False)
+
+
 def test_transform_below_probability_one_keeps_the_profile_candidates():
     profile = RankProfile(
         ballots=[RankBallot(ranking=[{"A"}, {"B"}], weight=10)], candidates=["A", "B", "C"]
@@ -262,6 +278,78 @@ def test_transform_adds_a_new_score_column_and_its_candidate():
     assert list(df.columns[:3]) == ["A", "B", "C"]
     assert df["C"].isna().tolist() == [True, False]
     assert profile.transform(ScoresC()).candidates == ("A", "B", "C")
+
+
+@pytest.fixture
+def column_cands_order_diff_profile() -> ScoreProfile:
+    df = pd.DataFrame({"B": [2.0], "A": [1.0], "Voter Set": [set()], "Weight": [10.0]})
+    df.index.name = "Ballot Index"
+    return ScoreProfile(df=df, candidates=["A", "B"])
+
+
+@pytest.mark.parametrize("probability", [1, 0.5])
+def test_map_keeps_the_profile_score_column_order(column_cands_order_diff_profile, probability):
+    mapped = column_cands_order_diff_profile.map(lambda scores, rng: scores, probability, rng=0)
+
+    assert mapped.candidates == ("A", "B")
+    assert list(mapped.to_df().columns) == ["B", "A", "Voter Set", "Weight"]
+    assert set(mapped.ballots) == {ScoreBallot(scores={"A": 1.0, "B": 2.0}, weight=10.0)}
+
+
+def test_transform_on_some_voters_keeps_the_profile_score_column_order(
+    column_cands_order_diff_profile,
+):
+    class ReversesColumns:
+        def transform_matrix(self, matrix, rng):
+            return ScoreMatrix(
+                voter_weight_data=matrix.voter_weight_data,
+                scores=matrix.scores[:, ::-1],
+                score_columns=matrix.score_columns[::-1],
+                candidates=matrix.candidates,
+            )
+
+    transformed = column_cands_order_diff_profile.transform(ReversesColumns(), 0.5, rng=0)
+
+    assert transformed.candidates == ("A", "B")
+    assert list(transformed.to_df().columns) == ["B", "A", "Voter Set", "Weight"]
+    assert set(transformed.ballots) == {ScoreBallot(scores={"A": 1.0, "B": 2.0}, weight=10.0)}
+
+
+def test_transform_on_every_voter_takes_the_profile_transform_score_column_order(
+    column_cands_order_diff_profile,
+):
+    class ReversesColumns:
+        def transform_matrix(self, matrix, rng):
+            return ScoreMatrix(
+                voter_weight_data=matrix.voter_weight_data,
+                scores=matrix.scores[:, ::-1],
+                score_columns=matrix.score_columns[::-1],
+                candidates=matrix.candidates,
+            )
+
+    transformed = column_cands_order_diff_profile.transform(ReversesColumns())
+
+    assert transformed.candidates == ("A", "B")
+    assert list(transformed.to_df().columns) == ["A", "B", "Voter Set", "Weight"]
+    assert set(transformed.ballots) == {ScoreBallot(scores={"A": 1.0, "B": 2.0}, weight=10.0)}
+
+
+def test_transform_on_some_voters_appends_a_new_score_column_after_the_profile_columns(
+    column_cands_order_diff_profile,
+):
+    class ScoresC:
+        def transform_matrix(self, matrix, rng):
+            return ScoreMatrix(
+                voter_weight_data=matrix.voter_weight_data,
+                scores=np.column_stack([matrix.scores, np.full(len(matrix), 3.0)]),
+                score_columns=(*matrix.score_columns, "C"),
+                candidates=(*matrix.candidates, "C"),
+            )
+
+    transformed = column_cands_order_diff_profile.transform(ScoresC(), 0.5, rng=0)
+
+    assert transformed.candidates == ("A", "B", "C")
+    assert list(transformed.to_df().columns) == ["B", "A", "C", "Voter Set", "Weight"]
 
 
 def test_transform_rejects_transform_class_instead_of_an_instance(rank_profile):
@@ -494,19 +582,20 @@ def test_score_function_rejects_the_wrong_number_of_scores(score_profile):
         score_profile.map(lambda scores, rng: (1.0, 2.0, 3.0))
 
 
-def test_score_function_adds_a_scored_undeclared_candidate(undeclared_column_profile):
+def test_score_function_casts_an_unscored_candidate(unscored_column_profile):
     def score_z(scores, rng):
         scores[2] = 5.0
         return scores
 
-    transformed = undeclared_column_profile.map(score_z)
+    transformed = unscored_column_profile.map(score_z)
 
     assert transformed.candidates == ("A", "B", "Z")
+    assert "Z" in transformed.candidates_cast
     assert transformed.to_df()["Z"].tolist() == [5.0]
 
 
-def test_score_function_may_leave_an_undeclared_column_at_zero_or_unscored(
-    undeclared_column_profile,
+def test_score_function_may_leave_a_column_at_zero_or_unscored(
+    unscored_column_profile,
 ):
     def set_z_to(value):
         def transform(scores, rng):
@@ -515,11 +604,12 @@ def test_score_function_may_leave_an_undeclared_column_at_zero_or_unscored(
 
         return transform
 
-    zeroed = undeclared_column_profile.map(set_z_to(0.0))
-    unscored = undeclared_column_profile.map(set_z_to(np.nan))
+    zeroed = unscored_column_profile.map(set_z_to(0.0))
+    unscored = unscored_column_profile.map(set_z_to(np.nan))
 
     assert zeroed.to_df()["Z"].tolist() == [0.0]
-    assert zeroed.candidates == ("A", "B")
+    assert zeroed.candidates == ("A", "B", "Z")
+    assert "Z" not in zeroed.candidates_cast
     assert unscored.to_df()["Z"].isna().all()
 
 
@@ -1435,7 +1525,8 @@ class RenamesCandidateSet:
 
     def transform_matrix(self, matrix, rng):
         cand_sets = tuple(self.new if s == self.old else s for s in matrix.cand_sets)
-        return replace(matrix, cand_sets=cand_sets)
+        candidates = tuple(c for c in matrix.candidates if c not in self.old) + tuple(self.new)
+        return replace(matrix, cand_sets=cand_sets, candidates=candidates)
 
 
 @pytest.fixture
@@ -1465,18 +1556,20 @@ class RenamesScoreColumn:
         self.new = new
 
     def transform_matrix(self, matrix, rng):
+        # renames the candidate too, since every score column must be a declared candidate
         score_columns = tuple(self.new if c == self.old else c for c in matrix.score_columns)
-        return replace(matrix, score_columns=score_columns)
+        candidates = tuple(self.new if c == self.old else c for c in matrix.candidates)
+        return replace(matrix, score_columns=score_columns, candidates=candidates)
 
 
 @pytest.mark.parametrize(
     "new_name, error", [("a:b", "':' found"), (-1, "Negative"), (" Q ", "surrounding whitespace")]
 )
-def test_transform_rejects_an_invalid_name_on_an_undeclared_score_column(
-    undeclared_column_profile, new_name, error
+def test_transform_rejects_an_invalid_name_on_an_unscored_score_column(
+    unscored_column_profile, new_name, error
 ):
     with pytest.raises(ValueError, match=error):
-        undeclared_column_profile.transform(RenamesScoreColumn("Z", new_name))
+        unscored_column_profile.transform(RenamesScoreColumn("Z", new_name))
 
 
 def test_transform_rejects_a_new_candidate_with_surrounding_whitespace():
@@ -1506,30 +1599,31 @@ def test_map_editing_its_row_in_place_leaves_the_original_profile_unchanged(
 
 
 @pytest.fixture
-def zero_weight_undeclared_score_profile() -> ScoreProfile:
+def zero_weight_only_score_profile() -> ScoreProfile:
     return ScoreProfile(
         ballots=[
             ScoreBallot(scores={"B": 1, "A": 0}, weight=4),
             ScoreBallot(scores={"Z": 2}, weight=0),
         ],
-        candidates=["A", "B", "C"],
+        candidates=["A", "B", "C", "Z"],
     )
 
 
 @pytest.mark.parametrize("method", ["map", "transform"])
-def test_score_profile_below_probability_one_keeps_an_undeclared_column_on_a_zero_weight_ballot(
-    zero_weight_undeclared_score_profile, method
+def test_score_profile_below_probability_one_keeps_a_candidate_only_on_a_zero_weight_ballot(
+    zero_weight_only_score_profile, method
 ):
     valid = identity if method == "map" else IdentityTransform()
 
-    transformed = getattr(zero_weight_undeclared_score_profile, method)(
+    transformed = getattr(zero_weight_only_score_profile, method)(
         valid, 0.5, group_ballots=False, rng=0
     )
 
     matrix = transformed._matrix
     zero_weight_rows = matrix.scores[matrix.voter_weight_data.weights == 0]
     assert "Z" in matrix.score_columns
-    assert transformed.candidates == ("A", "B", "C")
+    assert transformed.candidates == ("A", "B", "C", "Z")
+    assert "Z" not in transformed.candidates_cast
     assert zero_weight_rows[:, matrix.score_columns.index("Z")].tolist() == [2.0]
 
 

@@ -17,7 +17,6 @@ from votekit.constants import (
     END_OF_RANKING_ID,
     END_OF_RANKING_SET,
 )
-from votekit.exceptions import ProfileError
 from votekit.pref_profile.profile_matrix.shared_data import (
     ProfileVoterWeightData,
     _arrays_equal,
@@ -25,7 +24,6 @@ from votekit.pref_profile.profile_matrix.shared_data import (
     _concatenate_voter_weight_data,
 )
 from votekit.types import Candidate
-from votekit.utils import sort_candidates_pseudo_lexicographically
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -50,8 +48,8 @@ class RankMatrix:
         ranking_columns (tuple[str, ...]): Ranking_i labels with unique, increasing numeric
             suffixes. Their count must match the ranking array's column count.
         candidates (tuple[Candidate, ...]): Profile candidate universe, including declared
-            candidates no ballot ranks. Candidates occurring only on zero-weight ballots or in
-            unused table entries may be absent from this tuple.
+            candidates no ballot ranks. It contains every candidate ranked in ``rankings``
+            regardless of ballot weight. Unused ``cand_sets`` entries may contain other candidates.
     """
 
     voter_weight_data: ProfileVoterWeightData
@@ -153,7 +151,11 @@ class RankMatrix:
 
     def _validate_candidate_sets(self, candidate_sets: tuple[frozenset[Candidate], ...]) -> None:
         """
-        Check unique sets, reserved entries, and candidate membership on positive-weight ballots.
+        Check unique sets, reserved entries, and that every ranked set uses declared candidates.
+
+        Every table entry a ranking uses must be a subset of ``candidates``, whatever the weight of
+        the ballot. Unused entries may contain other candidates. The rankings are read only when
+        some entry is not a subset of ``candidates``.
 
         Args:
             candidate_sets (tuple[frozenset[Candidate], ...]): Frozen candidate sets in dense ID
@@ -162,8 +164,7 @@ class RankMatrix:
         Raises:
             TypeError: A real set contains a candidate other than a string or non-boolean integer.
             ValueError: Sets are repeated, reserved entries are incorrect, a real set is empty or
-                contains tilde, or a positive-weight ballot references a candidate outside the
-                profile universe.
+                contains tilde, or a ranked set contains a candidate outside ``candidates``.
         """
         if len(candidate_sets) < 2 or candidate_sets[:2] != (
             EMPTY_CANDIDATE_SET,
@@ -188,13 +189,10 @@ class RankMatrix:
             raise ValueError("Candidate sets must be unique.")
 
         if undeclared_set_ids:
-            # Profiles may retain candidates outside their universe on zero-weight ballots.
-            active_ids = np.unique(self.rankings[self.voter_weight_data.weights > 0])
-            if undeclared_set_ids.intersection(active_ids):
-                raise ValueError(
-                    "Rankings on positive-weight ballots contain candidates outside "
-                    "the declared candidates."
-                )
+            # Matrices may retain candidate sets that are not in rankings
+            ranked_ids = np.unique(self.rankings)
+            if undeclared_set_ids.intersection(ranked_ids):
+                raise ValueError("Rankings contain candidates outside the declared candidates.")
 
     @classmethod
     def from_candidate_ids(
@@ -551,6 +549,23 @@ class RankMatrix:
             )
         )
 
+    def get_ranked_candidates(self) -> frozenset[Candidate]:
+        """
+        Return the set of candidates that appear on any ballot, regardless of weight.
+
+        Returns:
+            frozenset[Candidate]: Candidates ranked on at least one ballot.
+        """
+        all_candidate_set_ids = np.unique(self.rankings)
+
+        return EMPTY_CANDIDATE_SET.union(
+            *(
+                self.get_cand_set_from_id(cand_set_id)
+                for cand_set_id in all_candidate_set_ids
+                if cand_set_id >= 0
+            )
+        )
+
     def copy(self, *, shallow: bool = False) -> RankMatrix:
         """
         Return a copy of the matrix with independent arrays and tuples.
@@ -577,33 +592,22 @@ class RankMatrix:
         """
         Replace weights while sharing immutable rankings, voters, and source labels.
 
+        Candidates already include every ranked candidate, so reweighting a zero-weight ballot
+        only changes which candidates are cast, never the candidates.
+
         Args:
             weights (NDArray): One replacement weight per source row.
 
         Returns:
-            RankMatrix: Matrix with owned, validated weights. A nonempty candidate universe is
-                preserved; an empty universe is inferred from the newly active rows.
+            RankMatrix: Matrix with owned, validated weights and the same candidates.
 
         Raises:
-            ProfileError: Weights are invalid or activate candidates outside a nonempty universe.
+            ProfileError: Weights are invalid.
         """
         data = self.voter_weight_data.with_weights(weights)
         matrix = shallow_copy(self)
 
         object.__setattr__(matrix, "voter_weight_data", data)
-
-        active_candidates = matrix.get_candidates_cast()
-        if not self.candidates:
-            candidates = tuple(sort_candidates_pseudo_lexicographically(active_candidates))
-            object.__setattr__(matrix, "candidates", candidates)
-
-        elif not active_candidates.issubset(self.candidates):
-            raise ProfileError(
-                "Candidates cast are not a subset of candidates list. The following "
-                " candidates are in candidates_cast but not candidates: "
-                f"{set(active_candidates) - set(self.candidates)}."
-            )
-
         return matrix
 
     def group_ballots(self) -> RankMatrix:

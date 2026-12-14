@@ -45,7 +45,7 @@ def _iterate_and_clean_ranking_tuples(
         TypeError: A cleaned ranking contains non-set positions or non-string/integer candidates.
         ValueError: A cleaned ranking does not have one entry per ranking position, places padding
             before a ranked position, or ranks an invalid candidate name or an undeclared
-            candidate on a positive-weight ballot.
+            candidate on a ballot.
     """
     matrix = profile._matrix
     num_positions = matrix.num_ranking_positions
@@ -130,8 +130,8 @@ def clean_rank_profile(
         remove_zero_weight_ballots (bool, optional): Whether or not to remove ballots that have no
             weight as a result of the cleaning. Defaults to True.
         retain_original_candidate_list (bool, optional): Whether or not to use the candidate list
-            from the original profile in the new profile. If False, uses only candidates who receive
-            votes. Defaults to True.
+            from the original profile in the new profile. If False, uses every candidate ranked on
+            a retained ballot. Defaults to True.
         reduce_max_ranking_length (bool, optional): Whether or not to reduce the profile's
             max_ranking_length after cleaning. If True, the max_ranking_length is set to the minimum
             number of columns necessary to represent all rankings, or to the maximum number of
@@ -146,7 +146,7 @@ def clean_rank_profile(
         TypeError: A cleaned ranking contains non-set positions or non-string/integer candidates.
         ValueError: A cleaned ranking does not have one entry per ranking position, places padding
             before a ranked position, or ranks an invalid candidate name or an undeclared
-            candidate on a positive-weight ballot.
+            candidate on a ballot.
         ValueError: A ballot retained after cleaning ranks more distinct candidates than the
             profile's max_ranking_length.
     """
@@ -180,7 +180,7 @@ def _clean_rank_profile_with_candidates(
         clean_ranking_func (Callable[[tuple[frozenset, ...]], tuple[frozenset, ...]]):
             Transformation applied to each ranking row.
         candidates (tuple[Candidate, ...]): Candidate universe for the result. An empty tuple
-            infers candidates from retained positive-weight ballots.
+            infers candidates from retained ballots.
         remove_null_ballots (bool): Whether to discard rankings containing only end markers.
         remove_zero_weight_ballots (bool): Whether to discard rows with zero weight.
         reduce_max_ranking_length (bool, optional): Whether or not to reduce the profile's
@@ -196,7 +196,7 @@ def _clean_rank_profile_with_candidates(
         TypeError: A cleaned ranking contains non-set positions or non-string/integer candidates.
         ValueError: A cleaned ranking does not have one entry per ranking position, places padding
             before a ranked position, or ranks an invalid candidate name or an undeclared
-            candidate on a positive-weight ballot.
+            candidate on a ballot.
         ValueError: A retained ballot after cleaned ranks more distinct candidates than the source
             profile's max_ranking_length.
     """
@@ -233,7 +233,7 @@ def _clean_rank_profile_with_candidates(
 
     if not candidates:
         candidates = tuple(
-            sort_candidates_pseudo_lexicographically(cleaned_matrix.get_candidates_cast())
+            sort_candidates_pseudo_lexicographically(cleaned_matrix.get_ranked_candidates())
         )
 
     # Validates the final candidate universe and the truncated ranking width.
@@ -313,8 +313,8 @@ def remove_repeat_cands_rank_profile(
         remove_zero_weight_ballots (bool, optional): Whether or not to remove ballots that have no
             weight as a result of cleaning. Defaults to True.
         retain_original_candidate_list (bool, optional): Whether or not to use the candidate list
-            from the original profile in the new profile. If False, uses only candidates who receive
-            votes. Defaults to True.
+            from the original profile in the new profile. If False, uses every candidate ranked on
+            a retained ballot. Defaults to True.
         reduce_max_ranking_length (bool, optional): Whether or not to reduce the profile's
             max_ranking_length after cleaning. If True, the max_ranking_length is set to the minimum
             number of columns necessary to represent all rankings, or to the maximum number of
@@ -584,8 +584,8 @@ def condense_rank_profile(
         remove_zero_weight_ballots (bool, optional): Whether or not to remove ballots that have no
             weight as a result of cleaning. Defaults to True.
         retain_original_candidate_list (bool, optional): Whether or not to use the candidate list
-            from the original profile in the new profile. If False, uses only candidates who receive
-            votes. Defaults to True.
+            from the original profile in the new profile. If False, uses every candidate ranked on
+            a retained ballot. Defaults to True.
         reduce_max_ranking_length (bool, optional): Whether or not to reduce the profile's
             max_ranking_length after cleaning. If True, the max_ranking_length is set to the minimum
             number of columns necessary to represent all rankings, or to the maximum number of

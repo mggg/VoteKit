@@ -93,7 +93,7 @@ class PreferenceProfile(Generic[MatrixT, BallotT]):
         ballots (Sequence[Ballot], optional): Ballots to store. Defaults to empty tuple.
         candidates (Sequence[Candidate], optional): Declared candidates.
             Candidate can be a str or int. Defaults to empty tuple.
-            If empty, computes this from any candidate listed on a ballot with positive weight.
+            If empty, computes this from every candidate on a ballot regardless of weight.
             Candidates can be strings, integers, or mix of both.
         max_ranking_length (int | None, optional): The length of the longest allowable ballot, i.e.,
             how many candidates are allowed to be ranked in an election. Defaults to None.

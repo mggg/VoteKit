@@ -749,20 +749,44 @@ def test_rank_matrix_constructor_protects_owned_rankings_from_accidental_writes(
         matrix.rankings[0, 0] = -2
 
 
-def test_rank_matrix_constructor_retains_undeclared_candidates_on_zero_weight_ballots():
+def test_rank_matrix_constructor_rejects_undeclared_candidates_on_zero_weight_ballots():
     data = ProfileVoterWeightData(
         weights=np.array([0.0, 1.0]), voter_sets=None, weight_kind=WeightKind.FLOAT
     )
+
+    with pytest.raises(ValueError, match="outside the declared candidates"):
+        RankMatrix(
+            voter_weight_data=data,
+            rankings=np.array([[0], [1]]),
+            cand_sets=(frozenset(), frozenset({"~"}), frozenset({"A"}), frozenset({"B"})),
+            ranking_columns=("Ranking_1",),
+            candidates=("B",),
+        )
+
+
+def test_rank_matrix_constructor_accepts_an_unused_entry_of_declared_candidates():
     matrix = RankMatrix(
-        voter_weight_data=data,
-        rankings=np.array([[0], [1]]),
+        voter_weight_data=_make_voter_weight_data(),
+        rankings=np.array([[1]]),
+        cand_sets=(frozenset(), frozenset({"~"}), frozenset({"A"}), frozenset({"B"})),
+        ranking_columns=("Ranking_1",),
+        candidates=("A", "B"),
+    )
+
+    assert matrix.to_df()["Ranking_1"].tolist() == [frozenset({"B"})]
+
+
+def test_rank_matrix_constructor_accepts_an_unused_entry_of_an_undeclared_candidate():
+    matrix = RankMatrix(
+        voter_weight_data=_make_voter_weight_data(),
+        rankings=np.array([[1]]),
         cand_sets=(frozenset(), frozenset({"~"}), frozenset({"A"}), frozenset({"B"})),
         ranking_columns=("Ranking_1",),
         candidates=("B",),
     )
 
     assert matrix.candidates == ("B",)
-    assert matrix.to_df()["Ranking_1"].tolist() == [frozenset({"A"}), frozenset({"B"})]
+    assert matrix.to_df()["Ranking_1"].tolist() == [frozenset({"B"})]
 
 
 @pytest.mark.parametrize("dtype", [np.int64, np.bool_, np.object_, np.complex128])
@@ -824,20 +848,20 @@ def test_score_matrix_constructor_preserves_floating_score_values(dtype):
     np.testing.assert_array_equal(matrix.scores, scores)
 
 
-def test_score_matrix_constructor_preserves_undeclared_candidates_on_zero_weight_ballots():
+def test_score_matrix_constructor_rejects_undeclared_candidates_on_zero_weight_ballots():
     data = ProfileVoterWeightData(np.array([1.0, 0.0]), None, WeightKind.FLOAT)
     scores = np.array([[1.0, np.nan], [np.nan, 2.0]])
-    matrix = ScoreMatrix(data, scores, ("A", "B"), ("A",))
 
-    assert matrix.candidates == ("A",)
-    np.testing.assert_array_equal(matrix.to_df()[["A", "B"]].to_numpy(), scores)
+    with pytest.raises(ValueError, match="outside the declared candidates"):
+        ScoreMatrix(data, scores, ("A", "B"), ("A",))
 
 
 @pytest.mark.parametrize("score", [0.0, np.nan])
-def test_score_matrix_constructor_accepts_unused_undeclared_column(score: float):
-    matrix = ScoreMatrix(_make_voter_weight_data(), np.array([[score]]), ("B",), ("A",))
-
-    np.testing.assert_array_equal(matrix.scores, [[score]])
+def test_score_matrix_constructor_rejects_an_undeclared_column_scored_zero_or_unscored(
+    score: float,
+):
+    with pytest.raises(ValueError, match="outside the declared candidates"):
+        ScoreMatrix(_make_voter_weight_data(), np.array([[score]]), ("B",), ("A",))
 
 
 @pytest.mark.parametrize("score", [-1.0, -np.inf])
@@ -1041,6 +1065,30 @@ def test_rank_matrix_constructor_rejects_duplicate_candidate_sets(rankings):
         )
 
 
+def test_rank_matrix_ranked_candidates_include_zero_weight_ballots_but_not_unused_sets():
+    data = ProfileVoterWeightData(
+        weights=np.array([1.0, 0.0]), voter_sets=None, weight_kind=WeightKind.FLOAT
+    )
+    matrix = RankMatrix(
+        voter_weight_data=data,
+        rankings=np.array([[0, -1], [1, 2]]),
+        cand_sets=(
+            frozenset(),
+            frozenset({"~"}),
+            frozenset({"A"}),
+            frozenset({"B"}),
+            frozenset({"C", "D"}),
+            frozenset({"X"}),
+        ),
+        ranking_columns=("Ranking_1", "Ranking_2"),
+        candidates=("A", "B", "C", "D"),
+    )
+
+    # B, C and D are only on the zero-weight ballot, and no ranking uses {X}
+    assert matrix.get_ranked_candidates() == frozenset({"A", "B", "C", "D"})
+    assert matrix.get_candidates_cast() == frozenset({"A"})
+
+
 def test_rank_matrix_weight_replacement_owns_weights_and_checks_candidates() -> None:
     profile = RankProfile(ballots=[RankBallot(ranking=[{"A"}], weight=0)])
     matrix = profile._matrix
@@ -1054,20 +1102,11 @@ def test_rank_matrix_weight_replacement_owns_weights_and_checks_candidates() -> 
     assert not replacement.voter_weight_data.weights.flags.writeable
     assert replacement.rankings is matrix.rankings
     assert replacement.voter_weight_data.voter_sets is matrix.voter_weight_data.voter_sets
-    assert replacement.candidates == ("A",)
-    assert matrix.candidates == ()
+    # A is a candidate before reweighting, so only candidates cast changes
+    assert replacement.candidates == matrix.candidates == ("A",)
+    assert matrix.get_candidates_cast() == frozenset()
+    assert replacement.get_candidates_cast() == frozenset({"A"})
     assert matrix.voter_weight_data.weights[0] == 0
-
-    restricted = RankMatrix(
-        voter_weight_data=matrix.voter_weight_data,
-        rankings=matrix.rankings,
-        cand_sets=matrix.cand_sets,
-        ranking_columns=matrix.ranking_columns,
-        candidates=("B",),
-    )
-
-    with pytest.raises(ProfileError, match="not a subset"):
-        restricted.with_weights(np.array([1.0]))
 
 
 @pytest.mark.parametrize("weights", [np.array([1.0, 2.0]), np.array([[1.0]])])
