@@ -10,271 +10,345 @@ from collections.abc import Mapping, Sequence
 from typing import Any, TypeAlias, cast
 
 import numpy as np
-import pandas as pd
 
 from votekit.ballot_generator import BlocSlateConfig
-from votekit.elections.election_types.ranking.stv.numpy_stv_base import NumpySTVBase
 from votekit.experiment.generators import (
     BLOC_SLATE_GENERATORS,
     STD_GENERATORS,
     Generator,
-    base_function,
-    check_arguments,
-    generate,
-    profile_type,
+    run_profile_generator,
 )
-from votekit.experiment.saving import SaveSettings, table_cell, write_json
-from votekit.models import Election
+from votekit.experiment.parameter_grids import ElectionParameterGrid
+from votekit.experiment.saving import SaveSettings, convert_to_json_format
 from votekit.pref_profile import PreferenceProfile, RankProfile, ScoreProfile
 
-# FastSTV and the other NumPy STV classes don't inherit from Election.
-ElectionMethod: TypeAlias = type[Election] | type[NumpySTVBase]
+# An election class such as STV, or a functools.partial of one. FastSTV and the other NumPy STV
+# classes don't inherit from Election. So, all are either subclasses of Election or NumpySTVBase.
+ElectionMethod: TypeAlias = Any
 
-# One election to run on every profile: a method and the settings it's constructed with.
-ElectionRun: TypeAlias = tuple[ElectionMethod, dict[str, Any]]
-
-# First entry of every seed key, so interval keys and profile keys never collide.
+# First entry of every seed key, so interval, profile, and election keys never collide.
 INTERVALS_KEY = 0
 PROFILE_KEY = 1
+ELECTION_KEY = 2
+
+# Election arguments the sweep supplies.
+SUPPLIED_ELECTION_ARGUMENTS = frozenset({"profile", "rng_seed"})
 
 
-def short_name(generator: Generator) -> str:
-    """The function name without its ``_profile_generator`` suffix, such as ``slate_pl``."""
-    name = getattr(base_function(generator), "__name__", "generator")
-    for suffix in ("_profile_and_positions_generator", "_profile_generator"):
-        name = name.replace(suffix, "")
-    return name
-
-
-def accepted_profile_types(method: ElectionMethod) -> tuple[type[PreferenceProfile], ...]:
+def create_pref_interval_seed(root_seed: int, iteration: int, resample_alphas: bool) -> int:
     """
-    The profile types an election method takes, read from its ``profile`` annotation.
+    The seed for drawing an iteration's preference intervals from Dirichlet alphas.
 
-    A method whose annotation names neither ``RankProfile`` nor ``ScoreProfile`` is assumed to
-    take any profile.
+    It doesn't depend on the config, so every config at an iteration gets the same intervals. If
+    ``resample_alphas`` is False, it doesn't depend on the iteration either, so the intervals are
+    drawn the same way every iteration.
+
+    Every seed depends only on the root seed and its ``spawn_key``. Seeds are ints, not
+    ``SeedSequence`` objects, because some generators and elections pass them to ``random.Random``,
+    which only takes ints.
+
+    Args:
+
     """
-    annotation = inspect.signature(method.__init__).parameters["profile"].annotation
-    annotation_text = annotation if isinstance(annotation, str) else repr(annotation)
-    profile_types = tuple(
-        profile_type
-        for profile_type in (RankProfile, ScoreProfile)
-        if profile_type.__name__ in annotation_text
+    spawn_key = (INTERVALS_KEY, iteration) if resample_alphas else (INTERVALS_KEY,)
+    seed_seq = np.random.SeedSequence(root_seed, spawn_key=spawn_key)
+    return int(seed_seq.generate_state(1, dtype=np.uint64)[0])
+
+
+def create_profile_seed(root_seed: int, iteration: int, generator_idx: int) -> int:
+    """
+    The seed for one generator's profile at an iteration, shared by every config.
+    """
+    seed_seq = np.random.SeedSequence(root_seed, spawn_key=(PROFILE_KEY, iteration, generator_idx))
+    return int(seed_seq.generate_state(1, dtype=np.uint64)[0])
+
+
+def create_election_seed(root_seed: int, iteration: int, generator_idx: int, setup_idx: int) -> int:
+    """
+    The seed for one election run on one generator's profile at an iteration.
+
+    """
+    seed_seq = np.random.SeedSequence(
+        root_seed, spawn_key=(ELECTION_KEY, iteration, generator_idx, setup_idx)
     )
-    return profile_types or (PreferenceProfile,)
+    return int(seed_seq.generate_state(1, dtype=np.uint64)[0])
 
 
-def profile_type_mismatch(method: ElectionMethod, profile_type: type[PreferenceProfile]) -> str:
-    """Explain why a method can't take profiles of this type, or return ``""`` if it can."""
-    accepted = accepted_profile_types(method)
-    if issubclass(profile_type, accepted):
-        return ""
-    accepted_names = " or ".join(t.__name__ for t in accepted)
-    return (
-        f"{method.__name__} takes {accepted_names}; this generator makes {profile_type.__name__}."
-    )
-
-
-def check_generators(
-    generators: Sequence[Generator],
-    config: BlocSlateConfig,
-    election_methods: Sequence[ElectionMethod],
-) -> list[str]:
+def get_generator_short_name(generator: Generator) -> str:
     """
-    Check every generator can run from a config, and return their names, such as
-    ``gen_01_slate_bt``.
+    The function name without its ``_profile_generator`` suffix, such as ``slate_pl``.
+
+    Partials of profile generators are unwrapped prior to dropping its suffix.
+    `_profile_and_positions_generator` is used by spacial generators. `_profile_generator` is used
+    by standard and bloc-slate generators.
+
+    Args:
+        generator (Generator): profile generator.
+
+    Returns:
+        str: Short name of profile generator for generator and profile IDs as well as folder names.
 
     Raises:
-        TypeError: If a generator's arguments don't fit its signature.
-        ValueError: If there are no generators, a generator isn't supported, or none of the
-            election methods take its profiles.
+        ValueError: If a generator name cannot be shortened, then its not a defined profile
+            generator in VoteKit.
+
+    """
+    generator_name = getattr(getattr(generator, "func", generator), "__name__", "generator")
+
+    if "_profile_and_positions_generator" in generator_name:
+        generator_short_name = generator_name.replace("_profile_and_positions_generator", "")
+    elif "_profile_generator" in generator_name:
+        generator_short_name = generator_name.replace("_profile_generator", "")
+    else:
+        raise ValueError(
+            "Profile generator name is not defined in VoteKit and thus, cannot be"
+            f" shortened. Received {generator_name}"
+        )
+
+    return generator_short_name
+
+
+def _validate_generators(generators: Sequence[Generator]) -> None:
+    """
+    Validate the provided profile generators are defined in VoteKit and are not custom generators.
+
+    Partials of profile generators are allowed and need to be unwrapped to validate.
+
+    Raises:
+        ValueError: If there are no generators, or one isn't in ``BLOC_SLATE_GENERATORS`` or
+            ``STD_GENERATORS``.
     """
     if len(generators) == 0:
         raise ValueError("sweep needs at least one generator.")
 
-    width = max(2, len(str(len(generators) - 1)))
-    names = [f"gen_{i:0{width}d}_{short_name(g)}" for i, g in enumerate(generators)]
-    supported = [*BLOC_SLATE_GENERATORS, *STD_GENERATORS]
-    for name, generator in zip(names, generators, strict=True):
-        if base_function(generator) not in supported:
+    defined_generators = [*BLOC_SLATE_GENERATORS, *STD_GENERATORS]
+    for idx, generator in enumerate(generators):
+        if getattr(generator, "func", generator) not in defined_generators:
             raise ValueError(
-                f"{name} is not a supported generator. Supported generators are "
-                f"{[getattr(f, '__name__', f) for f in supported]}."
+                f"Generator {idx} ({generator!r}) is not a generator defined in VoteKit. Use any "
+                f"generator here: {[getattr(f, '__name__', f) for f in defined_generators]}."
             )
-        try:
-            check_arguments(generator, config)
-        except TypeError as err:
-            raise TypeError(f"{name} can't be called from a config: {err}") from err
-        made = profile_type(generator)
-        if election_methods and all(profile_type_mismatch(m, made) for m in election_methods):
-            raise ValueError(
-                f"{name} makes {made.__name__}s, which none of the election methods "
-                f"({[m.__name__ for m in election_methods]}) take."
-            )
-    return names
 
 
-def iteration_config(
-    config: BlocSlateConfig, root_seed: int, iteration: int, resample_alphas: bool
-) -> BlocSlateConfig:
+def make_generator_names(profile_generators: Sequence[Generator]) -> list[str]:
     """
-    The config every profile generator in this iteration reads.
+    Each generator's name, such as ``gen_01_slate_bt``: its position in the list and its short name.
 
-    A config with fixed preferences is used as it is regardless of whether resample alphas is True.
-    A config with Dirichlet alphas gets a copy with intervals drawn from the config's alphas.
+    A generator's ID ensures generators run in a specified order for reproducibility and are
+    differentiable from partials of the same generator. It's also used as part of the profile ID and
+    corresponding profile folders for the profile(s) it generates.
 
-    ``resample_alphas`` dictates whether the preference intervals sampled are per iteration or
-    per config. If True, the preference intervals are resampled each iteration. If False,
-    the preference intervals are resampled for each new alpha setting but uses the same key to
-    create the RNG.
+    Args:
+        profile_generators (Sequence[Generator]): List of profile generators to get shortened names.
+
+    Returns:
+        list[str]: Shortened profile generator names to be used for profile IDs and folder names.
     """
-    if config.read_dirichlet_alphas() is None:
-        return config
-
-    resampled_config = config.copy()
-    alpha_key = (INTERVALS_KEY, iteration) if resample_alphas else (INTERVALS_KEY,)
-    resampled_config.resample_preference_intervals_from_dirichlet_alphas(
-        numpy_rng=np.random.default_rng(np.random.SeedSequence(root_seed, spawn_key=alpha_key))
-    )
-    return resampled_config
-
-
-def next_seed(rng: np.random.Generator) -> int:
-    """The next seed from a random generator."""
-    return int(rng.integers(2**63))
+    width = max(2, len(str(len(profile_generators) - 1)))
+    return [
+        f"gen_{i:0{width}d}_{get_generator_short_name(g)}" for i, g in enumerate(profile_generators)
+    ]
 
 
 def make_profile_id(
     config_id: int, n_configs: int, iteration: int, n_iterations: int, generator_name: str
 ) -> str:
-    """Such as ``config_0003_iter_0042_gen_01_slate_bt``."""
+    """
+    Create the ID of one profile, which also names its folder in ``profiles/``.
+
+    The config and iteration are zero-padded to at least 4 digits, or to the digits of the
+    largest one, so IDs sort in run order and every ID in a sweep has the same width.
+
+    Args:
+        config_id (int): The config's position in the ``ConfigParameterGrid``.
+        n_configs (int): Number of configs in the sweep.
+        iteration (int): The iteration.
+        n_iterations (int): Number of iterations in the sweep.
+        generator_name (str): The generator's name from ``make_generator_names``, such as
+            ``gen_01_slate_bt``.
+
+    Returns:
+        str: The profile ID, such as ``config_0003_iter_0042_gen_01_slate_bt``.
+    """
     config_width = max(4, len(str(n_configs - 1)))
     iter_width = max(4, len(str(n_iterations - 1)))
     return f"config_{config_id:0{config_width}d}_iter_{iteration:0{iter_width}d}_{generator_name}"
 
 
 def generate_profile(
-    generator: Generator, config: BlocSlateConfig, rng: np.random.Generator
-) -> tuple[RankProfile | ScoreProfile, tuple[object, ...]]:
+    generator: Generator, config: BlocSlateConfig, rng_seed: int
+) -> RankProfile | ScoreProfile:
     """
-    Make one profile, seeded by the first draw of the profile's random generator.
+    Make one profile.
 
-    Returns:
-        tuple[RankProfile | ScoreProfile, tuple[object, ...]]: The profile, and its positions
-        (``(candidate_positions, voter_positions)`` for spatial generators that return them,
-        otherwise ``()``).
+    Spatial generators that return ``(profile, candidate_positions, voter_positions)`` give just
+    the profile. Their positions aren't kept: ``reproduce_profile`` regenerates them.
 
     Raises:
         Exception: Whatever the generator raises.
     """
-    output = generate(generator, config, rng_seed=next_seed(rng))
-    profile, *positions = output if isinstance(output, tuple) else (output,)
-    if not isinstance(profile, (RankProfile, ScoreProfile)):  # pragma: no cover
-        raise TypeError(f"The generator returned '{type(profile).__name__}', not a profile.")
-    return profile, tuple(positions)
+    output = run_profile_generator(generator, config, rng_seed=rng_seed)
+    return cast(RankProfile | ScoreProfile, output[0] if isinstance(output, tuple) else output)
 
 
-def _takes_rng_seed(method: ElectionMethod) -> bool:
-    return "rng_seed" in inspect.signature(method.__init__).parameters
+def get_election_name(method: ElectionMethod) -> str:
+    """
+    The class name, such as ``STV``, with a partial's arguments, such as
+    ``STV(transfer=random_transfer)``.
+    """
+    name = getattr(method, "func", method).__name__
+
+    arguments = [repr(arg) for arg in getattr(method, "args", ())] + [
+        f"{key}={getattr(value, '__name__', repr(value))}"
+        for key, value in getattr(method, "keywords", {}).items()
+    ]
+    return f"{name}({', '.join(arguments)})" if arguments else name
 
 
-def _winners_json(elected: Sequence[frozenset]) -> str:
-    """Elected tiers as JSON, with candidates sorted within each tier."""
-    tiers = [sorted(tier, key=lambda c: (isinstance(c, str), c)) for tier in elected]
-    return json.dumps(tiers)
+def get_election_parameters(election_method: ElectionMethod) -> set[str]:
+    """
+    Get the arguments an election's constructor names, removing those the partial or sweep supplies.
+
+    The sweep supplies the profile and the rng_seed. Partial arguments take precedence over any from
+    the election parameter grid. So, both are subtracted from the set of election arguments to
+    prevent the election grid parameters from overriding them.
+
+    ``**kwargs`` doesn't count: VoteKit's election methods only use it for deprecated names.
+
+    Args:
+        election_method (ElectionMethod): Election method to extract its parameters.
+
+    Returns:
+        set[str]: Set of parameters to be filled by the election parameter grid.
+    """
+    election_parameters = inspect.signature(election_method).parameters
+    election_named_args = {
+        name
+        for name, parameter in election_parameters.items()
+        if parameter.kind not in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
+    }
+    partial_args = set(getattr(election_method, "keywords", {}))
+    return election_named_args - SUPPLIED_ELECTION_ARGUMENTS - partial_args
+
+
+def pair_election_methods_with_params(
+    election_methods: Sequence[ElectionMethod], election_grid: ElectionParameterGrid
+) -> list[tuple[ElectionMethod, dict[str, Any]]]:
+    """
+    Pair each election method with every combination of the grid parameters it takes, in order.
+
+    Each method gets only the settings its constructor names. If two sets of grid parameters differ
+    only in the parameter(s) the election method does not use, then only one election setup is added
+    to avoid duplicate runs. Partial arguments are used over any matching grid parameters.
+
+    Election methods do have **kwargs which will drop unused parameters but excluding them prior
+    to calling the election method ensures the results reflect the relevant parameter settings.
+
+    Args:
+        election_methods (Sequence[ElectionMethod]): List of election methods.
+        election_grid (ElectionParameterGrid): Grid parameters to apply upon election methods.
+
+    Returns:
+        list[tuple[ElectionMethod, dict[str, Any]]]: Each election method paired with grid
+        parameters to use. A method appears once per combination of the parameters it takes.
+
+    Raises:
+        ValueError: If no method takes one of the grid's settings.
+    """
+    params_by_election = [get_election_parameters(method) for method in election_methods]
+
+    all_election_params = set().union(*params_by_election)
+    unused_param = [param for param in election_grid.keys if param not in all_election_params]
+    if unused_param:
+        raise ValueError(
+            f"None of the election methods listed take {unused_param}. Remove them from "
+            "election_params."
+        )
+
+    election_setups: list[tuple[ElectionMethod, dict[str, Any]]] = []
+    for election, election_params in zip(election_methods, params_by_election, strict=True):
+        election_settings: list[dict[str, Any]] = []
+        for grid_params in election_grid:
+            # Only grid parameters that exist in the election's parameters are applied.
+            accepted_grid_params = {
+                param_name: param_value
+                for param_name, param_value in grid_params.items()
+                if param_name in election_params
+            }
+            # Check if the same param settings already exist for this election to drop duplicates.
+            if accepted_grid_params not in election_settings:
+                election_settings.append(accepted_grid_params)
+        election_setups.extend((election, settings) for settings in election_settings)
+    return election_setups
 
 
 def run_election(
-    method: ElectionMethod,
-    settings: Mapping[str, Any],
+    election_method: ElectionMethod,
+    election_settings: Mapping[str, Any],
     profile: PreferenceProfile,
     seed: int,
-) -> tuple[str, str]:
+) -> tuple[str, tuple[str, ...] | None]:
     """
     Run one election on one profile, recording errors instead of raising them.
 
-    The method gets every setting. A method that doesn't take one either ignores it, if it
-    accepts ``**kwargs``, or raises ``TypeError``, which is recorded as an error. A method that
-    doesn't take this type of profile isn't run, and the reason is recorded as an error.
+    A method given a profile type it doesn't take raises, and that error is recorded like any
+    other.
 
     Args:
-        method (ElectionMethod): The election class.
-        settings (Mapping[str, Any]): Keyword arguments the method receives.
+        election_method (ElectionMethod): The election class, or a partial of one.
+        election_settings (Mapping[str, Any]): Keyword arguments the method receives.
         profile (PreferenceProfile): The profile.
         seed (int): The election seed, passed as ``rng_seed`` when the method takes it.
 
     Returns:
-        tuple[str, str]: The error message (``""`` if the election ran), and the winners as a
-        JSON list of elected tiers (``""`` if it didn't).
+        tuple[str, tuple[str, ...] | None]: The error message (``""`` if the election ran), and
+        the elected candidates (None if it didn't run). ``get_elected`` returns tiers of tied
+        candidates; they're flattened into one tuple, in tier order.
     """
-    reason = profile_type_mismatch(method, type(profile))
-    if reason:
-        return reason, ""
-
-    kwargs: dict[str, Any] = dict(settings)
-    if _takes_rng_seed(method):
+    kwargs: dict[str, Any] = dict(election_settings)
+    if "rng_seed" in inspect.signature(election_method).parameters:
         kwargs["rng_seed"] = seed
 
     try:
-        # The profile's type was checked above, and the settings are checked by the method.
-        elected = method(cast(Any, profile), **kwargs).get_elected()
+        # The method checks the profile's type and the settings.
+        elected = election_method(profile, **kwargs).get_elected()
     except Exception as err:  # one failed election must not stop the sweep
-        return f"{type(err).__name__}: {err}", ""
-    return "", _winners_json(elected)
+        return f"{type(err).__name__}: {err}", None
+    return "", tuple(candidate for tier in elected for candidate in tier)
 
 
-def run_elections(
-    profile: RankProfile | ScoreProfile,
-    election_runs: Sequence[ElectionRun],
-    rng: np.random.Generator,
-) -> list[tuple[str, str]]:
+def pickle_sweep_inputs(inputs: dict[str, Any]) -> bytes:
     """
-    Run every election on one profile, in order.
+    The sweep's inputs pickled, for ``sweep.pkl``.
 
-    Every run takes a seed from the profile's random generator, even one that doesn't use it,
-    so each run's seed depends only on its position.
-    """
-    return [
-        run_election(method, settings, profile, next_seed(rng))
-        for method, settings in election_runs
-    ]
+    Called before the sweep folder is created, so inputs that can't be pickled raise before
+    anything is written.
 
-
-def election_rows(
-    profile_columns: Mapping[str, object],
-    election_runs: Sequence[ElectionRun],
-    outcomes: Sequence[tuple[str, str]],
-) -> list[dict[str, object]]:
-    """One result row per election run on one profile."""
-    return [
-        {
-            **profile_columns,
-            "election_method": method.__name__,
-            **{key: table_cell(value) for key, value in settings.items()},
-            "error": error,
-            "winners": winners,
-        }
-        for (method, settings), (error, winners) in zip(election_runs, outcomes, strict=True)
-    ]
-
-
-def create_run_dir(
-    save_settings: SaveSettings, inputs: dict[str, Any], generator_names: Sequence[str]
-) -> None:
-    """
-    Create the run folder and write ``sweep.pkl`` and ``settings.json``.
+    Args:
+        inputs (dict[str, Any]): Sweep inputs to pickle.
 
     Raises:
-        TypeError: If the inputs can't be pickled. Checked before the folder is created.
-        FileExistsError: If the run folder exists and ``overwrite`` is off.
+        TypeError: If the inputs can't be pickled, such as a lambda generator.
     """
     try:
-        pickled_inputs = pickle.dumps(inputs)
+        return pickle.dumps(inputs)
     except (pickle.PicklingError, AttributeError, TypeError) as err:
         raise TypeError(
             "The sweep's inputs must be picklable to save the run, so reproduce_profile() can "
             f"rerun it. Use module-level functions, not lambdas or local functions. {err}"
         ) from err
 
+
+def create_sweep_dir(save_settings: SaveSettings) -> None:
+    """
+    Create the sweep folder and its empty ``profiles/`` folder.
+
+    Args:
+        save_settings (SaveSettings): Contains the path to save all sweep results.
+
+    Raises:
+        FileExistsError: If the sweep folder exists and ``overwrite`` is off.
+    """
     run_dir = save_settings.run_dir
     if run_dir.exists():
         if not save_settings.overwrite:
@@ -284,13 +358,47 @@ def create_run_dir(
             )
         shutil.rmtree(run_dir)
     (run_dir / "profiles").mkdir(parents=True)
-    (run_dir / "sweep.pkl").write_bytes(pickled_inputs)
 
-    # settings.json is a readable record of the sweep. DataFrames are written as nested dicts,
-    # and functions and classes by name.
+
+def write_settings_json(
+    save_settings: SaveSettings,
+    inputs: dict[str, Any],
+    generator_names: Sequence[str],
+    election_setups: Sequence[tuple[ElectionMethod, dict[str, Any]]],
+) -> None:
+    """
+    Write ``settings.json``: a readable record of the sweep, for people rather than code.
+
+    ``sweep.pkl`` holds the inputs themselves, which ``reproduce_profile`` reruns. This file
+    holds the same settings in plain JSON, with functions and classes by name and DataFrames as
+    nested dicts (see ``convert_to_json_format``). Its keys:
+
+    - ``experiment_name``, ``created``, ``votekit_version``, ``numpy_version``: which run this
+      is, when it ran, and with which versions.
+    - ``root_seed``, ``n_iterations``, ``resample_alphas``: the seed every other seed is made
+      from, and the sweep's iteration settings.
+    - ``profile_format``, ``zip_profiles``: how profiles were saved.
+    - ``base_config``: the base config's settings from ``BlocSlateConfig.to_dict``. If it has
+      Dirichlet alphas, ``preference_df`` is left out, since the sweep draws its own intervals.
+    - ``configs``: every config, in ``config_id`` order, with its swept settings.
+    - ``profile_generators``: every generator, in order, with its name in the results table
+      (such as ``gen_01_slate_bt``), its function, and any partial arguments.
+    - ``election_setups``: every election run on each profile, in ``election_id`` order, with
+      its method and the settings it was run with.
+
+    The results table repeats each run's config and election settings as columns. ``configs``
+    and ``election_setups`` list them once per id, along with everything the table doesn't hold.
+
+    Args:
+        save_settings (SaveSettings): Contains the path where to save the settings.json.
+        inputs (dict[str, Any]): Sweep inputs to save, same as what's given to the pickle file.
+        generator_names (Sequence[str]): List of profile generators.
+        election_setups (Sequence[tuple[ElectionMethod, dict[str, Any]]]): List of each election
+            method and its settings to be mapped to the ``election_id``.
+    """
     base_config = dict(inputs["base_config"])
     if base_config["dirichlet_alphas"] is not None:
-        del base_config["preference_df"]  # a placeholder: the sweep draws its own intervals
+        del base_config["preference_df"]
     readable_settings = {
         "experiment_name": save_settings.experiment_name,
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -301,37 +409,31 @@ def create_run_dir(
         "resample_alphas": inputs["resample_alphas"],
         "profile_format": save_settings.profile_format,
         "zip_profiles": save_settings.zip_profiles,
-        "base_config": {
-            key: value.to_dict(orient="index") if isinstance(value, pd.DataFrame) else value
-            for key, value in base_config.items()
-        },
-        "config_params": {
-            key: [
-                value.to_dict(orient="index")
-                if isinstance(value, pd.DataFrame)
-                else value.to_dict()
-                if isinstance(value, pd.Series)
-                else value
-                for value in values
-            ]
-            for key, values in inputs["config_params"].param_grid.items()
-        },
-        "generators": [
+        "base_config": base_config,
+        "configs": [
+            {"config_id": config_id, **config_settings}
+            for config_id, config_settings in enumerate(inputs["config_params"])
+        ],
+        "profile_generators": [
             {
                 "name": name,
-                "function": getattr(base_function(generator), "__name__", repr(generator)),
-                "args": [getattr(arg, "__name__", arg) for arg in getattr(generator, "args", ())],
-                "keywords": {
-                    key: getattr(value, "__name__", value)
-                    for key, value in getattr(generator, "keywords", {}).items()
-                },
+                "function": getattr(
+                    getattr(generator, "func", generator), "__name__", repr(generator)
+                ),
+                "args": list(getattr(generator, "args", ())),
+                "keywords": getattr(generator, "keywords", {}),
             }
             for name, generator in zip(generator_names, inputs["generators"], strict=True)
         ],
-        "election_methods": [method.__name__ for method in inputs["election_methods"]],
-        "election_params": {
-            key: [getattr(value, "__name__", value) for value in values]
-            for key, values in inputs["election_params"].param_grid.items()
-        },
+        "election_setups": [
+            {
+                "election_id": election_id,
+                "election_method": get_election_name(election_method),
+                **election_settings,
+            }
+            for election_id, (election_method, election_settings) in enumerate(election_setups)
+        ],
     }
-    write_json(run_dir / "settings.json", readable_settings)
+    (save_settings.run_dir / "settings.json").write_text(
+        json.dumps(readable_settings, indent=2, default=convert_to_json_format)
+    )

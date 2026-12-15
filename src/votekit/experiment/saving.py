@@ -1,36 +1,10 @@
-"""
-Where and how a sweep saves its run folder.
-
-The run folder is flat. Every profile gets its own folder in ``profiles/``, named by its
-config, iteration, and generator::
-
-    <path>/<experiment_name>/
-    ├── settings.json          Readable record of the sweep: seed, settings, generators, methods
-    ├── sweep.pkl              The sweep's inputs, used by reproduce_profile()
-    ├── results.csv            One row per election run, with its config's swept settings
-    └── profiles/              profiles.zip when zip_profiles=True
-        ├── config_0000_iter_0000_gen_00_slate_pl/
-        │   ├── profile.csv            profile.pkl when profile_format="pickle"
-        │   └── preference_df.csv      The config's preference intervals for this iteration
-        └── config_0000_iter_0000_gen_01_spacial/
-            ├── profile.csv
-            ├── preference_df.csv
-            ├── candidate_positions.json   Spatial generators that return positions
-            └── voter_positions.npy
-
-A profile's ID is its folder name, so ``profiles/config_0003_*`` finds every profile of config 3
-and ``profiles/*_gen_01_*`` every profile of generator 1.
-"""
-
 from __future__ import annotations
 
-import json
 import shutil
-from collections.abc import Mapping
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -86,39 +60,50 @@ class SaveSettings:
         return Path(self.path) / self.experiment_name
 
 
-def table_cell(value: object) -> object:
+def convert_to_json_format(value: object) -> object:
     """
-    A value for a CSV cell: scalars as they are, functions by name, DataFrames and Series as
-    JSON of their dicts, and anything else as JSON.
+    Replace value with a  JSON-friendly stand-in to be saved to json.
+
+    Function callables will be replaced with their name, DataFrames as nested dicts, NumPy values
+    as Python values. Used as ``json.dumps(..., default=convert_to_json_format)``.
+
+    Args:
+        value (object): Variable to get JSON representation of.
+
+    Returns:
+        object: JSON-friendly representation of the input value.
     """
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
     if isinstance(value, pd.DataFrame):
-        return json.dumps(value.to_dict(orient="index"))
+        return {
+            str(row): {str(col): v for col, v in values.items()}
+            for row, values in value.to_dict(orient="index").items()
+        }
     if isinstance(value, pd.Series):
-        return json.dumps(value.to_dict())
+        return {str(key): v for key, v in value.items()}
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
     if callable(value):
         return getattr(value, "__name__", repr(value))
-    return json.dumps(value, default=str)
-
-
-def write_json(path: Path, payload: object) -> None:
-    """Write JSON. Anything JSON can't encode is written as its ``str``."""
-    path.write_text(json.dumps(payload, indent=2, default=str))
+    return repr(value)
 
 
 def write_profile(
     profile_dir: Path,
     profile: RankProfile | ScoreProfile,
-    positions: tuple[object, ...],
     preference_df: pd.DataFrame,
     profile_format: ProfileFormat,
 ) -> None:
     """
-    Write one profile folder: the profile, the config's intervals, and any positions.
+    Write one profile folder: the profile and the config's preference intervals.
 
-    ``positions`` is ``(candidate_positions, voter_positions)`` for spatial generators that
-    return them, and ``()`` otherwise.
+    Args:
+        profile_dir (Path): Where to save the profile.
+        profile (RankProfile | ScoreProfile): Profile to save.
+        preference_df (pd.DataFrame): Preference interval dataframe to save as this can be
+            resampled.
+        profile_format (ProfileFormat): How to save the profile, either as a csv or pickle file.
     """
     profile_dir.mkdir()
     profile_path = profile_dir / _PROFILE_FILENAMES[profile_format]
@@ -128,27 +113,24 @@ def write_profile(
         profile.to_pickle(profile_path)
 
     preference_df.to_csv(profile_dir / "preference_df.csv")
-    if positions:
-        candidate_positions, voter_positions = positions
-        positions_by_candidate = cast(Mapping[object, object], candidate_positions)
-        write_json(
-            profile_dir / "candidate_positions.json",
-            {
-                str(candidate): np.asarray(position).tolist()
-                for candidate, position in positions_by_candidate.items()
-            },
-        )
-        np.save(profile_dir / "voter_positions.npy", np.asarray(voter_positions))
 
 
-def append_results(run_dir: Path, results_df: pd.DataFrame) -> None:
-    """Append rows to ``results.csv``, so finished work survives a crash."""
+def append_results_to_csv(run_dir: Path, results_df: pd.DataFrame) -> None:
+    """
+    Append rows to ``results.csv``, so finished work survives a crash.
+
+    Args:
+        run_dir (Path): Where to save the results.csv of the sweep.
+        results_df (pd.DataFrame): results to append to the results.csv.
+    """
     results_path = run_dir / "results.csv"
     write_header = not results_path.exists()
     results_df.to_csv(results_path, mode="a", header=write_header, index=False)
 
 
 def zip_profiles(run_dir: Path) -> None:
-    """Zip ``profiles/`` into ``profiles.zip`` and remove the folder."""
+    """
+    Zip ``profiles/`` into ``profiles.zip`` and remove the folder.
+    """
     shutil.make_archive(str(run_dir / "profiles"), "zip", root_dir=run_dir, base_dir="profiles")
     shutil.rmtree(run_dir / "profiles")

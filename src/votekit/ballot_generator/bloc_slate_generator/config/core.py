@@ -1560,6 +1560,51 @@ class BlocSlateConfig:
         new_config._BlocSlateConfig__clear_alpha_bool = self.__clear_alpha_bool
         return new_config
 
+    def to_dict(self) -> dict[str, Any]:
+        """
+        The configuration's settings as a dict of copies, which can be written to disc.
+
+        The keys match the constructor's arguments, except ``preference_df`` and
+        ``dirichlet_alphas``, which are set after construction. ``BlocSlateConfig.from_dict``
+        rebuilds the config.
+
+        Returns:
+            dict[str, Any]: Mapping of ``BlocSlateConfig`` attributes to their values.
+        """
+        return {
+            "n_voters": self.n_voters,
+            "slate_to_candidates": self.slate_to_candidates.to_dict(),
+            "bloc_proportions": self.bloc_proportions.copy(),
+            "cohesion_mapping": self.cohesion_df.copy(),
+            "allow_zero_support_candidates": self.allow_zero_support_candidates,
+            "silent": self.silent,
+            "preference_df": self.preference_df.copy(),
+            "dirichlet_alphas": self.read_dirichlet_alphas(),
+        }
+
+    @classmethod
+    def from_dict(cls, settings: Mapping[str, Any]) -> BlocSlateConfig:
+        """
+        Rebuild a configuration from ``BlocSlateConfig.to_dict``.
+
+        The preference intervals and Dirichlet alphas are set as saved, not redrawn, so the
+        rebuilt config equals the original.
+
+        Args:
+            settings (Mapping[str, Any]): Mapping of ``BlocSlateConfig`` attributes to their values.
+
+        Returns:
+            BlocSlateConfig: The rebuilt configuration.
+        """
+        settings = dict(settings)
+        preference_df = settings.pop("preference_df")
+        alphas = settings.pop("dirichlet_alphas")
+        config = cls(**settings)
+
+        config.preference_df = preference_df.copy()
+        config._BlocSlateConfig__alphas = alphas.copy() if alphas is not None else None
+        return config
+
     def __repr__(self) -> str:  # pragma: no cover
         def _block(title: str, body: str) -> str:
             # indent non-empty lines

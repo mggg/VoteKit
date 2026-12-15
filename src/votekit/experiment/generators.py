@@ -1,30 +1,3 @@
-"""
-The generators a sweep can use and how each one is called from a ``BlocSlateConfig``.
-
-Every config in a sweep is a ``BlocSlateConfig``, so every generator has to run from one.
-There are two kinds:
-
-- **Bloc-slate generators** (``BLOC_SLATE_GENERATORS``) take the config itself.
-- **Standard generators** (``STD_GENERATORS``) take candidates and a ballot count instead.
-  Each has an adapter that builds those arguments from the config: ``config.candidates`` and
-  ``config.n_voters``, or for the clustered spatial generator, a ballot count per candidate
-  computed from the config's blocs, cohesion, and preferences.
-
-Only the generators in these two tables can be used. A custom generator can't be passed, because
-the harness wouldn't know how to call it from a config.
-
-To set a generator's other arguments, wrap it in ``functools.partial``. Arguments set in the
-partial are used as given, and the harness fills in only what's missing: the config, or the
-adapter's ``candidates`` and ``number_of_ballots``. For example,
-``partial(clustered_spacial_profile_and_positions_generator, number_of_ballots={...})`` uses
-your counts. The one exception is ``rng_seed``, which the harness always supplies so every
-profile gets its own seed.
-
-``rng_seed`` only seeds what the generator draws itself. A spatial generator given its own
-``voter_dist`` or ``candidate_dist`` calls that function as given, so the draws aren't
-controlled by the sweep's seed. Leave them at their defaults for reproducible sweeps.
-"""
-
 from __future__ import annotations
 
 import inspect
@@ -52,13 +25,27 @@ from votekit.pref_profile import PreferenceProfile, RankProfile, ScoreProfile
 
 Generator = Callable[..., object]
 
+# Generators that accept a BlocSlateConfig. Each maps to the profile type it makes.
+BLOC_SLATE_GENERATORS: dict[Generator, type[PreferenceProfile]] = {
+    name_pl_profile_generator: RankProfile,
+    slate_pl_profile_generator: RankProfile,
+    name_bt_profile_generator: RankProfile,
+    slate_bt_profile_generator: RankProfile,
+    name_bt_profile_generator_using_mcmc: RankProfile,
+    slate_bt_profile_generator_using_mcmc: RankProfile,
+    cambridge_profile_generator: RankProfile,
+    name_cumulative_profile_generator: ScoreProfile,
+}
 
-def _candidates_and_ballot_count(config: BlocSlateConfig) -> dict[str, object]:
+
+def _extract_candidates_and_ballot_count_from_config(config: BlocSlateConfig) -> dict[str, object]:
     """Arguments for generators that take a candidate list and a total ballot count."""
     return {"candidates": config.candidates, "number_of_ballots": config.n_voters}
 
 
-def _candidates_and_first_choice_counts(config: BlocSlateConfig) -> dict[str, object]:
+def _extract_share_of_ballots_per_candidate_from_config(
+    config: BlocSlateConfig,
+) -> dict[str, object]:
     """
     Arguments for the clustered spatial generator, which takes a ballot count per candidate.
 
@@ -86,84 +73,52 @@ def _candidates_and_first_choice_counts(config: BlocSlateConfig) -> dict[str, ob
     }
 
 
-# Generators that take the config. Each maps to the profile type it makes.
-BLOC_SLATE_GENERATORS: dict[Generator, type[PreferenceProfile]] = {
-    name_pl_profile_generator: RankProfile,
-    slate_pl_profile_generator: RankProfile,
-    name_bt_profile_generator: RankProfile,
-    slate_bt_profile_generator: RankProfile,
-    name_bt_profile_generator_using_mcmc: RankProfile,
-    slate_bt_profile_generator_using_mcmc: RankProfile,
-    cambridge_profile_generator: RankProfile,
-    name_cumulative_profile_generator: ScoreProfile,
-}
-
-# Generators that don't take a config. Each maps to the adapter that builds its arguments from
-# the config. They all make RankProfiles.
+# Generators that don't take a BlocSlateConfig. Each maps to the adapter that builds its arguments
+# from the config. They all make RankProfiles.
 STD_GENERATORS: dict[Generator, Callable[[BlocSlateConfig], dict[str, object]]] = {
-    ic_profile_generator: _candidates_and_ballot_count,
-    iac_profile_generator: _candidates_and_ballot_count,
-    onedim_spacial_profile_generator: _candidates_and_ballot_count,
-    spacial_profile_and_positions_generator: _candidates_and_ballot_count,
-    clustered_spacial_profile_and_positions_generator: _candidates_and_first_choice_counts,
+    ic_profile_generator: _extract_candidates_and_ballot_count_from_config,
+    iac_profile_generator: _extract_candidates_and_ballot_count_from_config,
+    onedim_spacial_profile_generator: _extract_candidates_and_ballot_count_from_config,
+    spacial_profile_and_positions_generator: _extract_candidates_and_ballot_count_from_config,
+    clustered_spacial_profile_and_positions_generator: (
+        _extract_share_of_ballots_per_candidate_from_config
+    ),
 }
 
 
-def base_function(generator: Generator) -> Generator:
-    """The VoteKit function behind a generator or a ``partial`` of one."""
-    # Python flattens a partial of a partial, so one level of .func is enough.
-    return getattr(generator, "func", generator)
-
-
-def profile_type(generator: Generator) -> type[PreferenceProfile]:
-    """The profile type a supported generator makes."""
-    return BLOC_SLATE_GENERATORS.get(base_function(generator), RankProfile)
-
-
-def missing_arguments(generator: Generator, config: BlocSlateConfig) -> dict[str, object]:
+def run_profile_generator(generator: Generator, config: BlocSlateConfig, rng_seed: int) -> object:
     """
-    The arguments the harness adds from the config: the config itself, or the adapter's
-    arguments that the generator's partial doesn't already set.
+    Run a profile generator with a config and any partial settings.
 
-    Raises:
-        TypeError: If the partial's own arguments don't fit the generator's signature.
-    """
-    function = base_function(generator)
-    if function in BLOC_SLATE_GENERATORS:
-        return {"config": config}
+    The profile generator can be a bloc-slate generator that accepts a `BlocSlateConfig`, or
+    a standard or spacial generator that need parameters adapted from the config as defined in
+    `STD_GENERATORS`. A standard generator's partial arguments will replace any arguments derived
+    from the config while a bloc-slate generator will always be given the config regardless of its
+    partial.
 
-    already_set = inspect.signature(function).bind_partial(
-        *getattr(generator, "args", ()), **getattr(generator, "keywords", {})
-    )
-    adapted = STD_GENERATORS[function](config)
-    return {key: value for key, value in adapted.items() if key not in already_set.arguments}
-
-
-def check_arguments(generator: Generator, config: BlocSlateConfig) -> None:
-    """
-    Check a generator can be called from a config, without running it.
-
-    Catches arguments that clash with the ones the harness supplies, unknown arguments, and
-    missing arguments. Bad values, such as a ``chain_length`` that's too short, are only found
-    when the generator runs.
-
-    Raises:
-        TypeError: If the arguments don't fit the generator's signature.
-    """
-    keywords = {
-        **getattr(generator, "keywords", {}),
-        **missing_arguments(generator, config),
-        "rng_seed": 0,
-    }
-    inspect.signature(base_function(generator)).bind(*getattr(generator, "args", ()), **keywords)
-
-
-def generate(generator: Generator, config: BlocSlateConfig, rng_seed: int) -> object:
-    """
-    Run a supported generator from a config.
+    Args:
+        profile_generator (Generator): Profile generator function, could be a partial.
+        config (BlocSlateConfig): Bloc-slate config.
+        rng_seed (int): Seed for profile generatator's RNG.
 
     Returns:
         object: What the generator returns: a profile, or for spatial generators that return
         positions, ``(profile, candidate_positions, voter_positions)``.
     """
-    return generator(**missing_arguments(generator, config), rng_seed=rng_seed)
+    profile_generator_func = getattr(generator, "func", generator)
+
+    profile_generator_args = {}
+    if profile_generator_func in BLOC_SLATE_GENERATORS:
+        profile_generator_args = {"config": config}
+    else:
+        partial_args = inspect.signature(profile_generator_func).bind_partial(
+            *getattr(generator, "args", ()), **getattr(generator, "keywords", {})
+        )
+        adapted_config_params = STD_GENERATORS[profile_generator_func](config)
+        profile_generator_args = {
+            key: value
+            for key, value in adapted_config_params.items()
+            if key not in partial_args.arguments
+        }
+
+    return generator(**profile_generator_args, rng_seed=rng_seed)
