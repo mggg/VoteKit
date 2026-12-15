@@ -2,10 +2,12 @@ from functools import partial
 from typing import Any, cast
 
 import pytest
-from experiment_fixtures import FIXED_PREFERENCES, make_config
+from experiment_fixtures import FIXED_PREFERENCES, HIGH_COHESION, make_config
 
 from votekit.ballot_generator import (
+    BlocSlateConfig,
     clustered_spacial_profile_and_positions_generator,
+    iac_profile_generator,
     ic_profile_generator,
     slate_pl_profile_generator,
     spacial_profile_and_positions_generator,
@@ -75,6 +77,29 @@ def test_clustered_adapter_splits_voters_by_first_choice_share(config):
     )
     assert profile.total_ballot_wt == 100
     assert len(voter_positions) == 100
+
+
+def test_clustered_adapter_checks_the_config_is_valid():
+    no_preferences = make_config(n_voters=100)
+    with pytest.raises(ValueError, match="Preference mapping must be non-empty"):
+        STD_GENERATORS[clustered_spacial_profile_and_positions_generator](no_preferences)
+
+
+def test_clustered_rejects_cohesion_that_does_not_sum_to_one(config):
+    config.cohesion_df = {"X": {"A": 0.9, "B": 0.9}, "Y": HIGH_COHESION["Y"]}
+    with pytest.raises(ValueError, match="must sum to 1"):
+        run_profile_generator(clustered_spacial_profile_and_positions_generator, config, rng_seed=0)
+
+
+@pytest.mark.parametrize("generator", [ic_profile_generator, iac_profile_generator])
+def test_ic_and_iac_run_on_an_incomplete_config_with_necessary_attributes(generator):
+    incomplete = BlocSlateConfig(n_voters=50, slate_to_candidates={"A": ["A1", "A2"], "B": ["B1"]})
+    assert not incomplete.is_valid(raise_warnings=False)
+
+    profile = run_profile_generator(generator, incomplete, rng_seed=0)
+    assert isinstance(profile, RankProfile)
+    assert set(profile.candidates) == {"A1", "A2", "B1"}
+    assert profile.total_ballot_wt == 50
 
 
 def test_clustered_uses_partial_number_of_ballots(config):

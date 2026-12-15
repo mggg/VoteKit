@@ -54,7 +54,15 @@ def _extract_share_of_ballots_per_candidate_from_config(
     preference[bloc, candidate]``. The shares are rounded to whole voters that sum to
     ``n_voters`` with the Huntington-Hill method, which the bloc-slate generators also use to
     split voters into blocs.
+
+    The shares use the config's blocs, cohesion, and preferences, so the config is checked with
+    ``BlocSlateConfig.is_valid`` first, the way the bloc-slate generators check it.
+
+    Raises:
+        Exception: The first error ``BlocSlateConfig.is_valid`` finds, if the config is invalid.
     """
+    config.is_valid(raise_errors=True, raise_warnings=False)
+
     cohesion = config.cohesion_df.to_dict(orient="index")
     preferences = config.preference_df.to_dict(orient="index")
     shares = dict.fromkeys(config.candidates, 0.0)
